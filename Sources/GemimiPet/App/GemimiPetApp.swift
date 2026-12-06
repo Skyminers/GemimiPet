@@ -91,10 +91,13 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         state.$save
-            .map(\.starCoins)
+            .map { payload -> String in
+                let ready = payload.activeOrders.filter { $0.canFulfill(using: payload.cropBarn) }.count
+                return ready > 0 ? " \(payload.starCoins) · \(ready)单" : " \(payload.starCoins)"
+            }
             .removeDuplicates()
-            .sink { [weak self] coins in
-                self?.statusItem.button?.title = " \(coins)"
+            .sink { [weak self] statusTitle in
+                self?.statusItem.button?.title = statusTitle
             }
             .store(in: &cancellables)
 
@@ -108,7 +111,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 self?.quitCleanly()
             }
         )
-        popover.contentSize = NSSize(width: 304, height: 356)
+        popover.contentSize = NSSize(width: NestDashboardView.panelWidth, height: NestDashboardView.panelHeight)
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(rootView: dashboardView)

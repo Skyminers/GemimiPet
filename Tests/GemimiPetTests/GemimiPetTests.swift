@@ -52,15 +52,21 @@ final class GemimiPetTests: XCTestCase {
         let brain = GardenerBrain(state: state)
         state.save.starCoins = 10
         state.save.hunger = 85
+        state.save.cropBarn.removeAll()
         state.activePlot = CropPlot(id: 0, crop: .fishBerry, progress: 1.0)
 
-        // Simulate ~3 seconds so auto-harvest triggers
+        // Simulate ~3 seconds so auto-harvest triggers into Barn + drops harvestDewCoins
         for _ in 0..<(3 * 30) {
             brain.step(dt: 1.0 / 30.0)
         }
 
-        XCTAssertGreaterThanOrEqual(state.save.starCoins, 10 + CropType.fishBerry.sellPrice)
         XCTAssertEqual(state.save.totalHarvests, 1)
+        XCTAssertGreaterThanOrEqual(state.save.cropBarn[.fishBerry, default: 0], 1)
+        // Liquid coins + Barn fruit retail value equals or exceeds full sellPrice!
+        XCTAssertGreaterThanOrEqual(
+            state.save.starCoins + state.totalBarnRetailValue,
+            10 + CropType.fishBerry.sellPrice
+        )
     }
 
     func testRapidPokePoutsAndSaveRoundTrip() {

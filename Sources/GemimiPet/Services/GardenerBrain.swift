@@ -127,9 +127,11 @@ public final class GardenerBrain {
         }
         state.potGlowAt = now
 
-        // 4. Advance crop progress (Spacebar = 1.35x, Enter = 2.2x paragraph bonus!)
+        // 4. Advance crop progress (Spacebar = 1.35x, Enter = 2.2x paragraph bonus, plus Pot & Brew multipliers!)
         let keyBonus: Double = (impact.kind == .enterKey) ? 2.2 : (impact.kind == .spacebar ? 1.35 : 1.0)
-        let comboMultiplier = min(2.4, 1.0 + Double(state.typingCombo) * 0.02) * keyBonus
+        let comboMultiplier = min(2.4, 1.0 + Double(state.typingCombo) * 0.02)
+            * keyBonus
+            * state.currentGrowthMultiplier(at: now)
         if state.activePlot.isEmpty && state.save.autoReplantEnabled {
             state.autoReplantActivePot()
         }
@@ -166,8 +168,12 @@ public final class GardenerBrain {
             state.typingCombo = 0
         }
 
+        if let buff = state.save.activeBrewBuff, !buff.isActive(at: now) {
+            state.save.activeBrewBuff = nil
+        }
+
         if let crop = state.activePlot.crop, state.activePlot.progress < 1.0 {
-            let delta = dt / crop.passiveDurationSeconds
+            let delta = (dt * state.currentGrowthMultiplier(at: now)) / crop.passiveDurationSeconds
             state.save.plots[0].progress = min(1.0, state.save.plots[0].progress + delta)
         }
 

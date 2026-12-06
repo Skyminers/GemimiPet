@@ -60,6 +60,23 @@ public enum CropType: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Immediate starlight dew coins dropped upon harvest (always >= seedCost so continuous coding never stalls!).
+    public var harvestDewCoins: Int {
+        switch self {
+        case .catGrass: return 2
+        case .fishBerry: return 7
+        case .cyberCatnip: return 18
+        case .auroraMelon: return 38
+        case .goldenBean: return 75
+        }
+    }
+
+    /// Base Barn retail value per harvested fruit (`harvestDewCoins + retailPrice == sellPrice`).
+    /// Fulfilling Visitor Orders pays 1.55x ~ 2.1x of `retailPrice` plus shop reputation & bonus snacks!
+    public var retailPrice: Int {
+        sellPrice - harvestDewCoins
+    }
+
     /// Natural passive maturation duration in seconds (without typing).
     public var passiveDurationSeconds: Double {
         switch self {

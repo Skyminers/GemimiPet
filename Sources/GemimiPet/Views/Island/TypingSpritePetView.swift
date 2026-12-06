@@ -106,7 +106,7 @@ public struct TypingSpritePetView: View {
             .padding(.bottom, state.hasInputPermission ? 4 : 28)
             .contextMenu {
                 if state.activePlot.isMature, let crop = state.activePlot.crop {
-                    Button("收获\(crop.displayName) (+\(crop.sellPrice) ✦)") {
+                    Button("收果入仓：\(crop.displayName)") {
                         state.harvestActivePot()
                     }
                     Divider()
@@ -198,7 +198,18 @@ public struct TypingSpritePetView: View {
             // 6. Hover Micro-Bar
             if isHovering && !state.save.clickThroughLocked {
                 HStack(spacing: 5) {
-                    if state.typingCombo >= 2 {
+                    if state.readyOrderCount > 0 {
+                        Button(action: onOpenPopover) {
+                            Text("📦\(state.readyOrderCount)单可交")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color(red: 0.92, green: 0.52, blue: 0.18)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else if state.typingCombo >= 2 {
                         Text("✦\(state.typingCombo)")
                             .font(.system(size: 10, weight: .bold, design: .rounded))
                             .foregroundStyle(accent)
@@ -375,8 +386,8 @@ public struct TypingSpritePetView: View {
                 }
             }
 
-            if state.activePlot.isMature, let crop = state.activePlot.crop {
-                Text("✦ +\(crop.sellPrice)")
+            if state.activePlot.isMature {
+                Text("✦ 可收果")
                     .font(.system(size: 9.5, weight: .black, design: .rounded))
                     .foregroundStyle(Color(red: 0.40, green: 0.28, blue: 0.72))
                     .padding(.horizontal, 6)
@@ -407,6 +418,20 @@ public struct TypingSpritePetView: View {
                 .background(Capsule().fill(Color.white.opacity(0.94)))
                 .opacity(Double(1.0 - progress))
                 .position(x: pop.x * s, y: curY)
+
+        case let .harvest(symbol, stored, coins, isCrit):
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(stored > 0 ? "+\(stored) · +\(coins)✦" : "+\(coins)✦")
+                    .font(.system(size: isCrit ? 11 : 10, weight: .black, design: .rounded))
+            }
+            .foregroundStyle(Color(red: 0.38, green: 0.28, blue: 0.76))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.white.opacity(0.95)))
+            .opacity(Double(1.0 - progress))
+            .position(x: pop.x * s, y: curY)
 
         case .heart:
             Image(systemName: "heart.fill")
