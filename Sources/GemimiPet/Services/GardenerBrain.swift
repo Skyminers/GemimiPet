@@ -1,12 +1,50 @@
 import Foundation
+import simd
 import SwiftUI
+
+public enum AICatMicroAct: String, CaseIterable {
+    case wordClusterFlow         // 词组簇自然变速码字（短词 -> 空格 -> 标识符 -> 停顿 -> 回车）
+    case inspirationFlurry       // 竖耳灵感爆发狂飙疾打
+    case hesitantPeckAndFix      // 犹豫单指慢戳 -> 敲错扁嘴狂拍退格键 -> 重新流利写出
+    case curiousTiltPonder       // 悬爪左右歪头斜看沉思 + 耳朵微动
+    case screenScanAndDoubleNod  // 逐行视线扫读屏幕 + 小鸡啄米双点头确认
+    case catStretchAndEarWiggle  // 猫猫本能闭眼享受眯半秒 + 左右猫耳交替抖三下
+    case suddenAlertPerk         // 突然警觉立正竖耳盯屏排查 + 快捷键敲击
+    case groovySpaceRhythm       // 随节拍左右轻晃脑袋 + 重音空格切分点拍
+}
+
+private enum AICatBeat {
+    case keyTap(
+        forcedHand: TapHand?,
+        kind: KeyZoneImpact.SpecialKind,
+        spotOverride: CGPoint?,
+        intensity: Float,
+        delayAfter: Double
+    )
+    case pose(
+        look: SIMD2<Float>?,
+        headTilt: Float?,
+        tailSpeed: Float,
+        releaseHands: Bool,
+        delayAfter: Double
+    )
+    case nod(intensity: Float, delayAfter: Double)
+    case cozySquint(duration: Float, ear: EarFlutterSide?, delayAfter: Double)
+    case earFlutter(side: EarFlutterSide, delayAfter: Double)
+    case poutFlash(duration: Float, delayAfter: Double)
+    case mumble(candidates: [String], delayAfter: Double)
+}
 
 @MainActor
 public final class GardenerBrain {
     private weak var state: GameState?
     private var tickTimer: Timer?
+    private var aiCadenceTimer: Timer?
+    private var aiBeatQueue: [AICatBeat] = []
+    public private(set) var recentMicroActs: [AICatMicroAct] = []
+    private var lastAIMumbleAt: Date = .distantPast
+    private var lastDirectAIPulseAt: Date = .distantPast
     private var autoSaveAccumulator: Double = 0
-    private var matureHoldAccumulator: Double = 0
 
     public init(state: GameState) {
         self.state = state
@@ -24,9 +62,16 @@ public final class GardenerBrain {
     public func stop() {
         tickTimer?.invalidate()
         tickTimer = nil
+        stopAIChoreographyLoop()
     }
 
-    // MARK: - Keystroke Handlers (Zone-Aligned & Generic Fallback)
+    // MARK: - Keystroke Handlers (User Physical Keyboard vs Generic Pulse)
+
+    public func handleUserKeyImpact(_ impact: KeyZoneImpact, now: Date = Date()) {
+        guard let state, state.save.inputMode.allowsUserKeyboard else { return }
+        state.lastUserKeystrokeAt = now
+        handleKeyImpact(impact, now: now)
+    }
 
     public func handleKeystrokePulse() {
         guard let state else { return }
@@ -35,9 +80,8 @@ public final class GardenerBrain {
         handleKeyImpact(KeyZoneImpact(hand: nil, keySpot: fallbackSpot, kind: .normal))
     }
 
-    public func handleKeyImpact(_ impact: KeyZoneImpact) {
+    public func handleKeyImpact(_ impact: KeyZoneImpact, now: Date = Date()) {
         guard let state else { return }
-        let now = Date()
 
         // 1. Resolve left / right hand from real physical keyboard zone (or alternate on Spacebar)
         let hand: TapHand
@@ -50,24 +94,22 @@ public final class GardenerBrain {
         }
 
         state.tapHand = hand
-        state.tapHandReleaseAt = now.addingTimeInterval(0.23)
-        let tapIntensity: Float = (impact.kind == .enterKey) ? 1.42 : (impact.kind == .spacebar ? 1.20 : 1.0)
+        state.tapHandReleaseAt = now.addingTimeInterval(0.30)
+        let tapIntensity: Float = (impact.kind == .enterKey) ? 1.18 : (impact.kind == .spacebar ? 1.06 : 0.92)
         state.live2dBridge.notifyKeyTap(hand: hand, intensity: tapIntensity)
 
-        // 2. Combo tracking
+        // 2. Combo & Daily Pulse tracking
         if let prev = state.lastKeystrokeAt, now.timeIntervalSince(prev) <= 3.0 {
             state.typingCombo += 1
         } else {
             state.typingCombo = 1
         }
         state.lastKeystrokeAt = now
+        state.rolloverDailyPulseIfNeeded(now: now)
+        state.save.dailyPulse.keystrokes += 1
         state.save.totalKeystrokes += 1
 
-        if state.typingCombo == 60 {
-            state.unlockMeme(.keyboardGod)
-        }
-
-        // 3. Column-aligned keycap glow & special Spacebar / Enter starlight bursts!
+        // 3. Keycap glow & gentle upward-floating stardust motes!
         state.lastKeyGlowPoint = impact.keySpot
         state.lastKeyGlowKind = impact.kind
         state.lastKeyGlowAt = now
@@ -78,34 +120,27 @@ public final class GardenerBrain {
 
         switch impact.kind {
         case .enterKey:
-            // Enter Key Finale: Burst 3 radiant golden-violet stars into the flowerpot!
             for i in 0..<3 {
-                let jitterX = CGFloat(i - 1) * 0.022
                 state.starlightParticles.append(
                     StarlightArcParticle(
-                        startX: impact.keySpot.x + jitterX,
-                        startY: impact.keySpot.y,
-                        controlX: (impact.keySpot.x + 0.88) * 0.5 + CGFloat(i - 1) * 0.05,
-                        controlY: impact.keySpot.y - (0.18 + CGFloat(i) * 0.045),
-                        endX: 0.882,
-                        endY: 0.755,
-                        scale: 1.25 + CGFloat(i) * 0.14,
+                        startX: impact.keySpot.x + CGFloat(i - 1) * 0.024,
+                        startY: impact.keySpot.y - 0.01,
+                        driftX: CGFloat(i - 1) * 0.032,
+                        riseY: 0.13 + CGFloat(i) * 0.025,
+                        scale: 1.15 + CGFloat(i) * 0.12,
                         colorIndex: (i == 1) ? 2 : i,
                         createdAt: now
                     )
                 )
             }
         case .spacebar:
-            // Plump warm-gold Spacebar starlight crystal!
             state.starlightParticles.append(
                 StarlightArcParticle(
-                    startX: impact.keySpot.x + CGFloat.random(in: -0.04...0.04),
-                    startY: impact.keySpot.y,
-                    controlX: (impact.keySpot.x + 0.88) * 0.5,
-                    controlY: impact.keySpot.y - 0.21,
-                    endX: 0.882,
-                    endY: 0.755,
-                    scale: 1.42,
+                    startX: impact.keySpot.x + CGFloat.random(in: -0.035...0.035),
+                    startY: impact.keySpot.y - 0.01,
+                    driftX: CGFloat.random(in: -0.025...0.025),
+                    riseY: 0.14,
+                    scale: 1.28,
                     colorIndex: 2,
                     createdAt: now
                 )
@@ -113,41 +148,434 @@ public final class GardenerBrain {
         case .normal:
             state.starlightParticles.append(
                 StarlightArcParticle(
-                    startX: impact.keySpot.x + CGFloat.random(in: -0.015...0.015),
-                    startY: impact.keySpot.y + CGFloat.random(in: -0.01...0.01),
-                    controlX: (impact.keySpot.x + 0.88) * 0.5 + CGFloat.random(in: -0.04...0.04),
-                    controlY: min(impact.keySpot.y, 0.76) - CGFloat.random(in: 0.14...0.24),
-                    endX: 0.882,
-                    endY: 0.755,
-                    scale: CGFloat.random(in: 0.88...1.22),
+                    startX: impact.keySpot.x + CGFloat.random(in: -0.012...0.012),
+                    startY: impact.keySpot.y - 0.01,
+                    driftX: CGFloat.random(in: -0.022...0.022),
+                    riseY: CGFloat.random(in: 0.09...0.14),
+                    scale: CGFloat.random(in: 0.85...1.12),
                     colorIndex: state.save.totalKeystrokes % 3,
                     createdAt: now
                 )
             )
         }
-        state.potGlowAt = now
 
-        // 4. Advance crop progress (Spacebar = 1.35x, Enter = 2.2x paragraph bonus, plus Pot & Brew multipliers!)
-        let keyBonus: Double = (impact.kind == .enterKey) ? 2.2 : (impact.kind == .spacebar ? 1.35 : 1.0)
-        let comboMultiplier = min(2.4, 1.0 + Double(state.typingCombo) * 0.02)
-            * keyBonus
-            * state.currentGrowthMultiplier(at: now)
-        if state.activePlot.isEmpty && state.save.autoReplantEnabled {
-            state.autoReplantActivePot()
+        switch impact.kind {
+        case .enterKey:
+            state.onSoundEvent?(.typeEnter)
+        case .spacebar:
+            state.onSoundEvent?(.typeSpace)
+        case .normal:
+            state.onSoundEvent?(.typePop)
         }
-        if let crop = state.activePlot.crop, state.activePlot.progress < 1.0 {
-            let inc = comboMultiplier / crop.baseKeystrokesToMature
-            state.save.plots[0].progress = min(1.0, state.save.plots[0].progress + inc)
-        }
-
-        state.onSoundEvent?(.typePop)
     }
 
-    // MARK: - Low-Frequency Simulation Step
+    // MARK: - Non-Repeating 8-Act Cat Behavior Director
 
-    public func step(dt: Double) {
+    public func syncAIChoreographyLoop(initialDelay: TimeInterval? = nil) {
         guard let state else { return }
+        guard state.save.inputMode.allowsAntigravity, state.agyActivity != .idle else {
+            stopAIChoreographyLoop()
+            return
+        }
+        if let delay = initialDelay {
+            aiCadenceTimer?.invalidate()
+            aiBeatQueue.removeAll()
+            enqueueNextMicroAct(for: state.agyActivity)
+            scheduleNextAICadenceTick(after: delay)
+        } else if aiCadenceTimer == nil {
+            if aiBeatQueue.isEmpty {
+                enqueueNextMicroAct(for: state.agyActivity)
+            }
+            scheduleNextAICadenceTick(after: 0.08)
+        }
+    }
+
+    public func stopAIChoreographyLoop() {
+        aiCadenceTimer?.invalidate()
+        aiCadenceTimer = nil
+        aiBeatQueue.removeAll()
+        state?.live2dBridge.setAIExpressiveTargets(look: nil, headTilt: nil, tailMoodSpeed: 1.0)
+    }
+
+    private func scheduleNextAICadenceTick(after delay: TimeInterval) {
+        aiCadenceTimer?.invalidate()
+        aiCadenceTimer = Timer.scheduledTimer(withTimeInterval: max(0.035, delay), repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.fireAICadenceStep()
+            }
+        }
+    }
+
+    public func fireAICadenceStep() {
+        guard let state, state.save.inputMode.allowsAntigravity, state.agyActivity != .idle else {
+            stopAIChoreographyLoop()
+            return
+        }
+
         let now = Date()
+        if state.save.inputMode == .both,
+           let lastUser = state.lastUserKeystrokeAt,
+           now.timeIntervalSince(lastUser) < 0.85 {
+            scheduleNextAICadenceTick(after: 0.30)
+            return
+        }
+
+        if aiBeatQueue.isEmpty {
+            enqueueNextMicroAct(for: state.agyActivity)
+        }
+        guard !aiBeatQueue.isEmpty else { return }
+
+        let beat = aiBeatQueue.removeFirst()
+        let nextDelay = executeBeat(beat, now: now)
+        scheduleNextAICadenceTick(after: nextDelay)
+    }
+
+    private func executeBeat(_ beat: AICatBeat, now: Date) -> Double {
+        guard let state else { return 0.25 }
+
+        switch beat {
+        case let .keyTap(forcedHand, kind, spotOverride, intensity, delayAfter):
+            performAIKeyStrike(
+                forcedHand: forcedHand,
+                kind: kind,
+                spotOverride: spotOverride,
+                intensity: intensity,
+                now: now
+            )
+            return delayAfter
+
+        case let .pose(look, headTilt, tailSpeed, releaseHands, delayAfter):
+            if releaseHands {
+                state.tapHand = .none
+                state.tapHandReleaseAt = nil
+                state.live2dBridge.releaseTapHand()
+            }
+            state.live2dBridge.setAIExpressiveTargets(
+                look: look,
+                headTilt: headTilt,
+                tailMoodSpeed: tailSpeed
+            )
+            return delayAfter
+
+        case let .nod(intensity, delayAfter):
+            state.live2dBridge.triggerHeadNod(intensity: intensity)
+            return delayAfter
+
+        case let .cozySquint(duration, ear, delayAfter):
+            state.tapHand = .none
+            state.live2dBridge.releaseTapHand()
+            state.live2dBridge.triggerCozySquintBlink(duration: duration)
+            if let ear {
+                state.live2dBridge.triggerEarFlutter(ear)
+            }
+            return delayAfter
+
+        case let .earFlutter(side, delayAfter):
+            state.live2dBridge.triggerEarFlutter(side)
+            return delayAfter
+
+        case let .poutFlash(duration, delayAfter):
+            state.tapHand = .none
+            state.live2dBridge.releaseTapHand()
+            state.live2dBridge.flashMicroExpression(.pout, duration: duration)
+            return delayAfter
+
+        case let .mumble(candidates, delayAfter):
+            if state.speechBubble == nil,
+               now.timeIntervalSince(lastAIMumbleAt) >= 26.0,
+               Double.random(in: 0...1) < 0.50,
+               let line = candidates.randomElement() {
+                lastAIMumbleAt = now
+                state.say(line, mood: nil, duration: 2.8)
+            }
+            return delayAfter
+        }
+    }
+
+    public func enqueueNextMicroAct(for phase: AntigravityActivityPhase) {
+        let weights: [(AICatMicroAct, Double)]
+        switch phase {
+        case .editingCode:
+            weights = [
+                (.wordClusterFlow, 3.0),
+                (.inspirationFlurry, 2.6),
+                (.hesitantPeckAndFix, 2.0),
+                (.groovySpaceRhythm, 1.8),
+                (.screenScanAndDoubleNod, 1.3),
+                (.curiousTiltPonder, 0.9),
+                (.catStretchAndEarWiggle, 0.8),
+                (.suddenAlertPerk, 0.8)
+            ]
+        case .thinking:
+            weights = [
+                (.curiousTiltPonder, 2.8),
+                (.wordClusterFlow, 2.2),
+                (.hesitantPeckAndFix, 2.1),
+                (.screenScanAndDoubleNod, 1.6),
+                (.catStretchAndEarWiggle, 1.3),
+                (.groovySpaceRhythm, 1.2),
+                (.inspirationFlurry, 1.1),
+                (.suddenAlertPerk, 1.0)
+            ]
+        case .runningCommand, .researching:
+            weights = [
+                (.screenScanAndDoubleNod, 3.0),
+                (.suddenAlertPerk, 2.4),
+                (.curiousTiltPonder, 2.0),
+                (.wordClusterFlow, 1.5),
+                (.catStretchAndEarWiggle, 1.5),
+                (.groovySpaceRhythm, 1.1),
+                (.hesitantPeckAndFix, 0.9),
+                (.inspirationFlurry, 0.7)
+            ]
+        case .idle:
+            return
+        }
+
+        let blocked = Set(recentMicroActs.suffix(2))
+        let filtered = weights.filter { !blocked.contains($0.0) }
+        let pool = filtered.isEmpty ? weights : filtered
+        let totalW = pool.reduce(0.0) { $0 + $1.1 }
+        var pick = Double.random(in: 0..<max(0.001, totalW))
+        var chosen: AICatMicroAct = pool[0].0
+        for (act, w) in pool {
+            pick -= w
+            if pick <= 0 {
+                chosen = act
+                break
+            }
+        }
+
+        recentMicroActs.append(chosen)
+        if recentMicroActs.count > 6 {
+            recentMicroActs.removeFirst(recentMicroActs.count - 6)
+        }
+
+        aiBeatQueue.append(contentsOf: buildBeats(for: chosen))
+    }
+
+    private func buildBeats(for act: AICatMicroAct) -> [AICatBeat] {
+        var beats: [AICatBeat] = []
+
+        switch act {
+        case .wordClusterFlow:
+            // Unhurried, musical two-phrase typing (~4.5 keys/sec) followed by calm resting paws
+            beats.append(.pose(look: SIMD2<Float>(0.04, 0.46), headTilt: Float.random(in: -0.022...0.022), tailSpeed: 1.0, releaseHands: false, delayAfter: 0.24))
+            let clusterCount = 2
+            for c in 0..<clusterCount {
+                let wordLen = Int.random(in: 2...4)
+                for _ in 0..<wordLen {
+                    beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: Float.random(in: 0.82...0.96), delayAfter: Double.random(in: 0.19...0.28)))
+                }
+                if c == 0 {
+                    beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.04, delayAfter: Double.random(in: 0.45...0.68)))
+                } else {
+                    beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.15, delayAfter: 0.34))
+                }
+            }
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.18), headTilt: 0.0, tailSpeed: 0.90, releaseHands: true, delayAfter: Double.random(in: 1.15...1.65)))
+
+        case .inspirationFlurry:
+            // Smooth flowing phrase (~5.5 keys/sec, never twitchy!) ending with Enter & a relaxed pause
+            beats.append(.earFlutter(side: .both, delayAfter: 0.26))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.54), headTilt: Float.random(in: -0.016...0.016), tailSpeed: 1.18, releaseHands: false, delayAfter: 0.18))
+            beats.append(.mumble(candidates: ["思路顺起来啦，慢慢写好它~", "这段结构看着真舒服喵~"], delayAfter: 0.04))
+            let count = Int.random(in: 5...7)
+            for _ in 0..<count {
+                beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.94, delayAfter: Double.random(in: 0.155...0.215)))
+            }
+            beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.18, delayAfter: 0.36))
+            beats.append(.nod(intensity: 0.55, delayAfter: 0.30))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.16), headTilt: 0.0, tailSpeed: 0.90, releaseHands: true, delayAfter: Double.random(in: 1.20...1.70)))
+
+        case .hesitantPeckAndFix:
+            // Calm hesitant 2 pecks -> readable 0.95s cute pout -> 3 measured Backspace taps -> smooth rewrite
+            let peckHand: TapHand = Bool.random() ? .right : .left
+            beats.append(.pose(look: SIMD2<Float>(-0.22, 0.32), headTilt: 0.042, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.52))
+            beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.46))
+            beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.62))
+            beats.append(.poutFlash(duration: 0.98, delayAfter: 0.38))
+            beats.append(.mumble(candidates: ["唔…换个更优雅的写法喵~", "敲歪一个字，改一下下~"], delayAfter: 0.04))
+            let backspaceSpot = KeyZoneImpact.isometricPoint(col: 0.10, row: 0.18)
+            for _ in 0..<3 {
+                beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: backspaceSpot, intensity: 0.92, delayAfter: 0.21))
+            }
+            beats.append(.pose(look: SIMD2<Float>(0.08, 0.46), headTilt: -0.018, tailSpeed: 1.0, releaseHands: false, delayAfter: 0.38))
+            for _ in 0..<3 {
+                beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: Double.random(in: 0.19...0.25)))
+            }
+            beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.04, delayAfter: 0.34))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.20), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.15))
+
+        case .curiousTiltPonder:
+            // Pure calm contemplation: paws resting quietly, slow left tilt (2s), slow right tilt (2s), soft nod
+            let dir: Float = Bool.random() ? 1.0 : -1.0
+            beats.append(.pose(look: SIMD2<Float>(-0.58 * dir, -0.34), headTilt: 0.052 * dir, tailSpeed: 0.68, releaseHands: true, delayAfter: Double.random(in: 1.75...2.35)))
+            beats.append(.earFlutter(side: dir > 0 ? .left : .right, delayAfter: 0.35))
+            beats.append(.mumble(candidates: ["唔…让我安静捋一捋逻辑~", "慢慢想清楚再落爪喵~"], delayAfter: 0.04))
+            beats.append(.pose(look: SIMD2<Float>(0.52 * dir, -0.24), headTilt: -0.048 * dir, tailSpeed: 0.72, releaseHands: true, delayAfter: Double.random(in: 1.70...2.25)))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.25), headTilt: 0.0, tailSpeed: 0.92, releaseHands: true, delayAfter: 0.45))
+            beats.append(.nod(intensity: 0.55, delayAfter: 0.65))
+
+        case .screenScanAndDoubleNod:
+            // Unhurried reading across two lines (~1.1s per sweep) + two soft gentle nods
+            beats.append(.pose(look: SIMD2<Float>(-0.66, 0.08), headTilt: -0.022, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.85))
+            beats.append(.pose(look: SIMD2<Float>(0.64, 0.08), headTilt: 0.020, tailSpeed: 0.80, releaseHands: true, delayAfter: 1.05))
+            beats.append(.pose(look: SIMD2<Float>(-0.62, 0.24), headTilt: -0.018, tailSpeed: 0.84, releaseHands: true, delayAfter: 0.85))
+            beats.append(.pose(look: SIMD2<Float>(0.60, 0.24), headTilt: 0.022, tailSpeed: 0.86, releaseHands: true, delayAfter: 0.95))
+            beats.append(.nod(intensity: 0.52, delayAfter: 0.36))
+            beats.append(.nod(intensity: 0.45, delayAfter: 0.45))
+            beats.append(.mumble(candidates: ["嗯嗯，这几行看着很稳妥~", "核对好啦，继续往下走~"], delayAfter: 0.04))
+            beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.86, delayAfter: 0.24))
+            beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.86, delayAfter: 0.34))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.16), headTilt: 0.0, tailSpeed: 0.85, releaseHands: true, delayAfter: 0.95))
+
+        case .catStretchAndEarWiggle:
+            // Glances fondly at her steaming latte mug -> blissful 1.05s slow closed-eye squint -> soft ear wiggle
+            beats.append(.pose(look: SIMD2<Float>(0.68, 0.34), headTilt: 0.044, tailSpeed: 0.58, releaseHands: true, delayAfter: 0.85))
+            beats.append(.cozySquint(duration: 1.05, ear: .left, delayAfter: 0.65))
+            beats.append(.earFlutter(side: .right, delayAfter: 0.65))
+            beats.append(.mumble(candidates: ["热拿铁香香的，状态正好喵~", "深呼吸一下，继续稳稳推进~"], delayAfter: 0.04))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.22), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.05))
+
+        case .suddenAlertPerk:
+            // Calm attentive focus straight ahead (1.4s) -> soft shortcut chord -> rest
+            beats.append(.pose(look: SIMD2<Float>(0.0, -0.04), headTilt: 0.0, tailSpeed: 0.95, releaseHands: true, delayAfter: 0.25))
+            beats.append(.earFlutter(side: .both, delayAfter: 1.35))
+            beats.append(.nod(intensity: 0.48, delayAfter: 0.35))
+            beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.24))
+            beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.26))
+            beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.02, delayAfter: 0.34))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.18), headTilt: 0.0, tailSpeed: 0.86, releaseHands: true, delayAfter: 1.10))
+
+        case .groovySpaceRhythm:
+            // Lo-fi slow sway rhythm: unhurried side-to-side groove with warm Spacebar/Enter accents
+            beats.append(.pose(look: SIMD2<Float>(-0.24, 0.42), headTilt: 0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
+            beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.23))
+            beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.24))
+            beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.05, delayAfter: 0.62))
+            beats.append(.pose(look: SIMD2<Float>(0.24, 0.42), headTilt: -0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
+            beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.23))
+            beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.24))
+            beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.12, delayAfter: 0.36))
+            beats.append(.pose(look: SIMD2<Float>(0.0, 0.18), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.25))
+        }
+
+        return beats
+    }
+
+    private func performAIKeyStrike(
+        forcedHand: TapHand? = nil,
+        kind: KeyZoneImpact.SpecialKind,
+        spotOverride: CGPoint? = nil,
+        intensity: Float = 1.0,
+        now: Date
+    ) {
+        guard let state else { return }
+
+        let hand: TapHand
+        if let forcedHand {
+            hand = forcedHand
+            state.nextTapUsesLeft = (forcedHand == .right)
+        } else {
+            if Double.random(in: 0...1) < 0.78 {
+                state.nextTapUsesLeft.toggle()
+            }
+            hand = state.nextTapUsesLeft ? .left : .right
+        }
+        let useLeft = (hand == .left)
+
+        let spot: CGPoint
+        if let spotOverride {
+            spot = spotOverride
+        } else {
+            switch kind {
+            case .enterKey:
+                spot = KeyZoneImpact.enterKeyCenter
+            case .spacebar:
+                spot = KeyZoneImpact.spacebarCenter
+            case .normal:
+                spot = KeyZoneImpact.isometricPoint(
+                    col: useLeft ? CGFloat.random(in: 0.16...0.44) : CGFloat.random(in: 0.56...0.84),
+                    row: CGFloat.random(in: 0.24...0.72)
+                )
+            }
+        }
+
+        state.tapHand = hand
+        state.tapHandReleaseAt = now.addingTimeInterval(0.32)
+        state.live2dBridge.notifyKeyTap(hand: hand, intensity: intensity)
+
+        state.lastKeyGlowPoint = spot
+        state.lastKeyGlowKind = kind
+        state.lastKeyGlowAt = now
+
+        let particleBurst = (kind == .enterKey) ? 3 : 1
+        for i in 0..<particleBurst where state.starlightParticles.count <= 28 {
+            state.starlightParticles.append(
+                StarlightArcParticle(
+                    startX: spot.x + CGFloat(i - 1) * (particleBurst > 1 ? 0.022 : 0),
+                    startY: spot.y - 0.01,
+                    driftX: CGFloat(i - 1) * 0.028 + CGFloat.random(in: -0.015...0.015),
+                    riseY: 0.11 + CGFloat(i) * 0.025,
+                    scale: (kind == .enterKey ? 1.22 : CGFloat(intensity) * 0.96),
+                    colorIndex: 3, // Antigravity Aurora Cyan stardust!
+                    createdAt: now
+                )
+            )
+        }
+    }
+
+    public func triggerAntigravityPulse(isCodeEdit: Bool) {
+        guard let state, state.save.inputMode.allowsAntigravity else { return }
+        let now = Date()
+        // Debounce parallel tool completions so simultaneous hooks never stack spasms!
+        if now.timeIntervalSince(lastDirectAIPulseAt) >= 0.65 && aiBeatQueue.isEmpty {
+            lastDirectAIPulseAt = now
+            performAIKeyStrike(
+                kind: isCodeEdit ? .spacebar : .normal,
+                intensity: isCodeEdit ? 1.02 : 0.88,
+                now: now
+            )
+        }
+        syncAIChoreographyLoop()
+    }
+
+    public func triggerAntigravityCompletionCelebration(resumeOtherSessions: Bool = false) {
+        guard let state else { return }
+        if !resumeOtherSessions {
+            stopAIChoreographyLoop()
+            state.tapHand = .none
+            state.live2dBridge.releaseTapHand()
+        } else {
+            syncAIChoreographyLoop(initialDelay: 0.85)
+        }
+
+        let now = Date()
+        state.triggerSpringImpulse(scaleX: 1.07, scaleY: 0.93)
+
+        let spot = KeyZoneImpact.spacebarCenter
+        for i in 0..<3 where state.starlightParticles.count <= 28 {
+            state.starlightParticles.append(
+                StarlightArcParticle(
+                    startX: spot.x + CGFloat(i - 1) * 0.032,
+                    startY: spot.y - 0.02,
+                    driftX: CGFloat(i - 1) * 0.038,
+                    riseY: 0.15 + CGFloat(i) * 0.03,
+                    scale: 1.28 + CGFloat(i) * 0.10,
+                    colorIndex: 3,
+                    createdAt: now
+                )
+            )
+        }
+    }
+
+    // MARK: - Low-Frequency Companion Pulse & Wellness Step
+
+    public func step(dt: Double, now: Date = Date()) {
+        guard let state else { return }
+
+        state.rolloverDailyPulseIfNeeded(now: now)
 
         if state.tapHand != .none, let releaseAt = state.tapHandReleaseAt, now >= releaseAt {
             state.tapHand = .none
@@ -168,38 +596,63 @@ public final class GardenerBrain {
             state.typingCombo = 0
         }
 
-        if let buff = state.save.activeBrewBuff, !buff.isActive(at: now) {
-            state.save.activeBrewBuff = nil
+        // 1. Prune expired Antigravity sessions & keep choreography aligned
+        state.pruneExpiredAntigravitySessions(now: now)
+        if state.agyActivity == .idle && aiCadenceTimer != nil {
+            stopAIChoreographyLoop()
+        } else if state.agyActivity != .idle && state.save.inputMode.allowsAntigravity && aiCadenceTimer == nil {
+            syncAIChoreographyLoop()
         }
 
-        if let crop = state.activePlot.crop, state.activePlot.progress < 1.0 {
-            let delta = (dt * state.currentGrowthMultiplier(at: now)) / crop.passiveDurationSeconds
-            state.save.plots[0].progress = min(1.0, state.save.plots[0].progress + delta)
-        }
+        // 2. Active Flow Duration & Smart Idle-Aware Eye-Care Rest Reminder
+        let recentlyTyped = (state.lastKeystrokeAt != nil && now.timeIntervalSince(state.lastKeystrokeAt!) <= 45.0)
+        let isFlowActive = recentlyTyped || (state.agyActivity != .idle)
 
-        state.save.hunger = max(12, state.save.hunger - dt * 0.020)
-        state.save.mood = max(20, state.save.mood - dt * 0.010)
+        if isFlowActive {
+            state.save.dailyPulse.activeFlowSeconds += dt
+            state.continuousActiveSeconds += dt
+            state.idleGapSeconds = 0
 
-        let moodLocked = (state.moodOverrideUntil != nil && now < state.moodOverrideUntil!)
-        if !moodLocked {
-            let desired: HakimiMood = state.save.hunger < 25 ? .hungry : .happy
-            if state.currentMood != desired {
-                state.currentMood = desired
-            }
-        }
-
-        if state.activePlot.isMature {
-            matureHoldAccumulator += dt
-            if state.save.autoHarvestEnabled && state.save.hunger >= 25 && matureHoldAccumulator >= 2.2 {
-                matureHoldAccumulator = 0
-                state.harvestActivePot()
+            if state.save.restReminderEnabled {
+                let threshold = Double(state.save.restInterval.rawValue * 60)
+                if state.continuousActiveSeconds >= threshold {
+                    state.continuousActiveSeconds = 0
+                    state.live2dBridge.triggerCozySquintBlink(duration: 0.68)
+                    state.live2dBridge.triggerEarFlutter(.both)
+                    state.onSoundEvent?(.agyComplete)
+                    state.say(
+                        "已经连续专注 \(state.save.restInterval.rawValue) 分钟啦，喝口水望望远处歇歇眼睛吧",
+                        mood: .happy,
+                        duration: 5.5
+                    )
+                }
             }
         } else {
-            matureHoldAccumulator = 0
+            state.idleGapSeconds += dt
+            if state.idleGapSeconds >= GameState.naturalBreakResetSeconds {
+                state.continuousActiveSeconds = 0
+            }
+        }
+
+        // 3. Pomodoro Focus Timer Completion
+        if let focusEnd = state.focusEndAt, now >= focusEnd {
+            state.focusEndAt = nil
+            state.save.dailyPulse.focusSessionsCompleted += 1
+            state.triggerSpringImpulse(scaleX: 1.07, scaleY: 0.93)
+            state.live2dBridge.triggerCozySquintBlink(duration: 0.55)
+            state.onSoundEvent?(.agyComplete)
+            state.say("25 分钟专注圆满达成，伸个懒腰放松 5 分钟吧", mood: .proud, duration: 5.2)
+            state.persistSave()
+        }
+
+        // 4. Default Happy Companion Mood
+        let moodLocked = (state.moodOverrideUntil != nil && now < state.moodOverrideUntil!)
+        if !moodLocked && state.currentMood != .happy {
+            state.currentMood = .happy
         }
 
         autoSaveAccumulator += dt
-        if autoSaveAccumulator >= 25.0 {
+        if autoSaveAccumulator >= 30.0 {
             autoSaveAccumulator = 0
             state.persistSave()
         }

@@ -1,0 +1,456 @@
+import Foundation
+
+// MARK: - Antigravity Hook Payload & Live Companion State
+
+public enum AntigravityActivityPhase: Equatable {
+    case idle
+    case thinking(workspace: String?)
+    case editingCode(fileName: String?)
+    case runningCommand
+    case researching(toolName: String)
+}
+
+public struct AntigravityHookPayload: Decodable {
+    public struct ToolCallInfo: Decodable {
+        public var id: String?
+        public var name: String?
+        public var args: [String: AnyDecodableValue]?
+    }
+
+    public var hookEventName: String?
+    public var conversationId: String?
+    public var workspacePaths: [String]?
+    public var cwd: String?
+    public var modelName: String?
+    public var toolCall: ToolCallInfo?
+    public var error: String?
+    public var terminationReason: String?
+    public var fullyIdle: Bool?
+}
+
+public enum AnyDecodableValue: Decodable, Equatable {
+    case string(String)
+    case other
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let str = try? container.decode(String.self) {
+            self = .string(str)
+        } else {
+            self = .other
+        }
+    }
+
+    public var stringValue: String? {
+        if case let .string(s) = self { return s }
+        return nil
+    }
+}
+
+// MARK: - Antigravity Local Bridge & Global Plugin Installer
+
+@MainActor
+public final class AntigravityBridgeService {
+    nonisolated public static let pluginDirectoryName = "gemimi-pet"
+
+    private weak var state: GameState?
+    private weak var brain: GardenerBrain?
+
+    private let appSupportDir: URL
+    public let eventsFileURL: URL
+    public let listeningFlagURL: URL
+
+    private var fileDescriptor: Int32 = -1
+    private var fileSource: DispatchSourceFileSystemObject?
+    private var pollTimer: Timer?
+    private var readOffset: UInt64 = 0
+
+    public init(
+        state: GameState,
+        brain: GardenerBrain,
+        baseDirectoryURL: URL? = AntigravityBridgeService.defaultSupportDirectoryURL()
+    ) {
+        self.state = state
+        self.brain = brain
+        let dir = baseDirectoryURL ?? FileManager.default.temporaryDirectory.appendingPathComponent("GemimiPetBridge", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.appSupportDir = dir
+        self.eventsFileURL = dir.appendingPathComponent("agy_events.jsonl")
+        self.listeningFlagURL = dir.appendingPathComponent("agy_listening.flag")
+    }
+
+    nonisolated public static func defaultSupportDirectoryURL() -> URL? {
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = appSupport.appendingPathComponent("GemimiPet", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    nonisolated public static func globalPluginDirectoryURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/config/plugins/\(pluginDirectoryName)", isDirectory: true)
+    }
+
+    nonisolated public static func isGlobalPluginInstalled() -> Bool {
+        let pluginJSON = globalPluginDirectoryURL().appendingPathComponent("plugin.json")
+        let hooksJSON = globalPluginDirectoryURL().appendingPathComponent("hooks.json")
+        return FileManager.default.fileExists(atPath: pluginJSON.path)
+            && FileManager.default.fileExists(atPath: hooksJSON.path)
+    }
+
+    /// Installs or refreshes the lightweight `gemimi-pet` plugin into `~/.gemini/config/plugins/gemimi-pet/`
+    /// without touching `~/.gemini/config/config.json`.
+    @discardableResult
+    nonisolated public static func installOrUpdateGlobalPlugin() -> Bool {
+        let pluginRoot = globalPluginDirectoryURL()
+        let hooksDir = pluginRoot.appendingPathComponent("hooks", isDirectory: true)
+        let assetsDir = pluginRoot.appendingPathComponent("assets", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: hooksDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+
+            let logoSVG = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+              <defs>
+                <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#6B52E8"/>
+                  <stop offset="100%" stop-color="#36226A"/>
+                </linearGradient>
+                <linearGradient id="starGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#63F2FF"/>
+                  <stop offset="55%" stop-color="#C98BFF"/>
+                  <stop offset="100%" stop-color="#FFE07D"/>
+                </linearGradient>
+              </defs>
+              <rect x="14" y="14" width="100" height="100" rx="26" fill="url(#bgGrad)"/>
+              <path d="M36 44 L44 26 L56 40 Z" fill="#C98BFF"/>
+              <path d="M92 44 L84 26 L72 40 Z" fill="#C98BFF"/>
+              <path d="M64 30 Q68 58 96 64 Q68 70 64 98 Q60 70 32 64 Q60 58 64 30 Z" fill="url(#starGrad)"/>
+              <circle cx="90" cy="38" r="5" fill="#FFE07D"/>
+            </svg>
+            """
+            try logoSVG.write(to: assetsDir.appendingPathComponent("logo.svg"), atomically: true, encoding: .utf8)
+
+            let pluginJSON = """
+            {
+              "name": "gemimi-pet",
+              "displayName": "星芒哈基米 · GemimiPet Bridge",
+              "version": "1.1.0",
+              "description": "连接星芒哈基米桌面挂件与 Antigravity：实时同步 AI 思考、改写代码与终端动作，并在后台长任务完工或报错时通过清脆风铃与气泡提醒。",
+              "logo": "assets/logo.svg",
+              "repository": "https://github.com/Skyminers/KeyboardPet",
+              "suggestedPrompts": [
+                "帮我运行全量单元测试并汇报结果",
+                "重构当前模块并保持所有测试通过",
+                "检查当前仓库状态并总结最近的改动"
+              ]
+            }
+            """
+            try pluginJSON.write(to: pluginRoot.appendingPathComponent("plugin.json"), atomically: true, encoding: .utf8)
+
+            let hooksJSON = """
+            {
+              "gemimi-pet-companion": {
+                "SessionStart": [
+                  {
+                    "type": "command",
+                    "command": "./hooks/notify_pet.sh session_start",
+                    "timeout": 5
+                  }
+                ],
+                "PreInvocation": [
+                  {
+                    "type": "command",
+                    "command": "./hooks/notify_pet.sh pre_invocation",
+                    "timeout": 5
+                  }
+                ],
+                "PostToolUse": [
+                  {
+                    "matcher": "",
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "./hooks/notify_pet.sh post_tool",
+                        "timeout": 5
+                      }
+                    ]
+                  }
+                ],
+                "Stop": [
+                  {
+                    "type": "command",
+                    "command": "./hooks/notify_pet.sh stop",
+                    "timeout": 5
+                  }
+                ]
+              }
+            }
+            """
+            try hooksJSON.write(to: pluginRoot.appendingPathComponent("hooks.json"), atomically: true, encoding: .utf8)
+
+            let script = """
+            #!/bin/sh
+            # Ultra-fast (< 2ms) passive bridge from Antigravity lifecycle hooks to GemimiPet.
+            MODE="${1:-other}"
+            DIR="$HOME/Library/Application Support/GemimiPet"
+            FLAG="$DIR/agy_listening.flag"
+            OUT="$DIR/agy_events.jsonl"
+
+            if [ -f "$FLAG" ]; then
+              if [ ! -f "$OUT" ] || [ "$(wc -c < "$OUT" 2>/dev/null || echo 0)" -lt 262144 ]; then
+                { tr -d '\\r\\n'; printf '\\n'; } >> "$OUT" 2>/dev/null || true
+              else
+                cat >/dev/null 2>&1 || true
+              fi
+            else
+              cat >/dev/null 2>&1 || true
+            fi
+
+            if [ "$MODE" = "stop" ]; then
+              printf '{"decision":"stop"}\\n'
+            else
+              printf '{}\\n'
+            fi
+            """
+            let scriptURL = hooksDir.appendingPathComponent("notify_pet.sh")
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+            let readme = """
+            # 星芒哈基米 · GemimiPet Bridge
+
+            Connects Antigravity agent lifecycle events (`SessionStart`, `PreInvocation`, `PostToolUse`, `Stop`) to the local **GemimiPet** macOS desktop companion via a zero-network local pipe (`~/Library/Application Support/GemimiPet/agy_events.jsonl`).
+            """
+            try readme.write(to: pluginRoot.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    public func start() {
+        stop()
+        try? "1".write(to: listeningFlagURL, atomically: true, encoding: .utf8)
+        // Start fresh on launch so stale historical events never replay
+        try? Data().write(to: eventsFileURL, options: .atomic)
+        readOffset = 0
+
+        fileDescriptor = open(eventsFileURL.path, O_RDONLY | O_EVTONLY)
+        if fileDescriptor >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fileDescriptor,
+                eventMask: [.write, .extend],
+                queue: .main
+            )
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.drainPendingEvents()
+                }
+            }
+            source.setCancelHandler { [fd = fileDescriptor] in
+                if fd >= 0 {
+                    close(fd)
+                }
+            }
+            source.resume()
+            self.fileSource = source
+        }
+
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.drainPendingEvents()
+            }
+        }
+    }
+
+    public func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        fileSource?.cancel()
+        fileSource = nil
+        fileDescriptor = -1
+        try? FileManager.default.removeItem(at: listeningFlagURL)
+        try? FileManager.default.removeItem(at: eventsFileURL)
+    }
+
+    // MARK: - Event Draining & Processing
+
+    public func drainPendingEvents() {
+        guard FileManager.default.fileExists(atPath: eventsFileURL.path),
+              let handle = try? FileHandle(forReadingFrom: eventsFileURL) else { return }
+        defer { try? handle.close() }
+
+        let endOffset = (try? handle.seekToEnd()) ?? 0
+        if endOffset < readOffset {
+            readOffset = 0
+        }
+        guard endOffset > readOffset else { return }
+
+        try? handle.seek(toOffset: readOffset)
+        guard let chunk = try? handle.readToEnd(), !chunk.isEmpty else { return }
+
+        // Only advance up to the last complete newline so partial concurrent writes aren't split
+        guard let lastNewlineIndex = chunk.lastIndex(of: UInt8(ascii: "\n")) else { return }
+        let completeSlice = chunk[chunk.startIndex...lastNewlineIndex]
+        readOffset += UInt64(completeSlice.count)
+
+        if let text = String(data: Data(completeSlice), encoding: .utf8) {
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+            for line in lines {
+                if let lineData = line.data(using: .utf8),
+                   let payload = try? JSONDecoder().decode(AntigravityHookPayload.self, from: lineData) {
+                    processPayload(payload)
+                }
+            }
+        }
+
+        // Immediately compact once caught up past 16 KB so zero session data lingers on disk
+        if readOffset > 16_384 && readOffset == endOffset {
+            try? Data().write(to: eventsFileURL, options: .atomic)
+            readOffset = 0
+        }
+    }
+
+    public func processPayload(_ payload: AntigravityHookPayload) {
+        guard let state, state.save.inputMode.allowsAntigravity else { return }
+
+        let sessionID = payload.conversationId ?? "default"
+        let workspaceName = Self.extractWorkspaceName(from: payload)
+        let eventName = payload.hookEventName ?? ""
+
+        switch eventName {
+        case "SessionStart":
+            let wasIdle = (state.agyActivity == .idle)
+            state.upsertAntigravitySession(
+                id: sessionID,
+                workspace: workspaceName,
+                phase: .thinking(workspace: workspaceName),
+                ttl: 60
+            )
+            state.triggerSpringImpulse(scaleX: 1.04, scaleY: 0.96)
+            brain?.syncAIChoreographyLoop(initialDelay: wasIdle ? 0.35 : nil)
+            let tag = workspaceName.map { "[\($0)] " } ?? ""
+            state.say("\(tag)Antigravity 新会话连上啦，一起开工喵✦", mood: .happy, duration: 3.0)
+
+        case "PreInvocation":
+            let wasIdle = (state.agyActivity == .idle)
+            state.upsertAntigravitySession(
+                id: sessionID,
+                workspace: workspaceName,
+                phase: .thinking(workspace: workspaceName),
+                ttl: 120
+            )
+            if wasIdle {
+                state.triggerSpringImpulse(scaleX: 1.02, scaleY: 0.98)
+            }
+            brain?.syncAIChoreographyLoop(initialDelay: wasIdle ? 0.25 : nil)
+
+        case "PostToolUse":
+            let toolName = payload.toolCall?.name ?? ""
+            let rawErr = (payload.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if !rawErr.isEmpty {
+                state.upsertAntigravitySession(
+                    id: sessionID,
+                    workspace: workspaceName,
+                    phase: .runningCommand,
+                    ttl: 90
+                )
+                state.triggerSpringImpulse(scaleX: 0.96, scaleY: 1.05)
+                state.onSoundEvent?(.agyAlert)
+                let shortTool = Self.friendlyToolLabel(toolName)
+                state.say("呜…刚执行的「\(shortTool)」报错啦，留意一下喵！", mood: .cpuOverheat, duration: 4.2)
+                brain?.syncAIChoreographyLoop()
+                return
+            }
+
+            if toolName.contains("edit_file") || toolName.contains("write_file") {
+                let targetPath = payload.toolCall?.args?["Path"]?.stringValue
+                    ?? payload.toolCall?.args?["TargetFile"]?.stringValue
+                let fileName = targetPath.map { URL(fileURLWithPath: $0).lastPathComponent }
+                state.upsertAntigravitySession(
+                    id: sessionID,
+                    workspace: workspaceName,
+                    phase: .editingCode(fileName: fileName),
+                    ttl: 120
+                )
+                brain?.triggerAntigravityPulse(isCodeEdit: true)
+            } else if toolName.contains("run_command") {
+                state.upsertAntigravitySession(
+                    id: sessionID,
+                    workspace: workspaceName,
+                    phase: .runningCommand,
+                    ttl: 120
+                )
+                brain?.triggerAntigravityPulse(isCodeEdit: false)
+            } else {
+                state.upsertAntigravitySession(
+                    id: sessionID,
+                    workspace: workspaceName,
+                    phase: .researching(toolName: Self.friendlyToolLabel(toolName)),
+                    ttl: 120
+                )
+                brain?.triggerAntigravityPulse(isCodeEdit: false)
+            }
+
+        case "Stop":
+            let reason = payload.terminationReason ?? "NO_TOOL_CALL"
+            let rawErr = (payload.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let removed = state.removeAntigravitySession(id: sessionID)
+            let resolvedWorkspace = workspaceName ?? removed?.workspace
+
+            if state.activeSessionCount == 0 {
+                brain?.stopAIChoreographyLoop()
+            }
+
+            let tag = resolvedWorkspace.map { "\($0) · " } ?? ""
+            if reason == "ERROR" || reason == "MAX_TOKEN_BUDGET_EXCEEDED" || reason == "MAX_INVOCATIONS" || !rawErr.isEmpty {
+                state.triggerSpringImpulse(scaleX: 0.95, scaleY: 1.06)
+                state.onSoundEvent?(.agyAlert)
+                state.say("\(tag)Antigravity 遇到异常中断，快去看看吧", mood: .cpuOverheat, duration: 5.2)
+            } else if reason == "USER_CANCELED" {
+                state.say("收到，已暂停当前任务喵~", mood: .idle, duration: 2.6)
+            } else if payload.fullyIdle != false {
+                state.rolloverDailyPulseIfNeeded()
+                state.save.dailyPulse.aiTasksCompleted += 1
+                state.lastCompletedWorkspace = resolvedWorkspace
+                state.persistSave()
+
+                brain?.triggerAntigravityCompletionCelebration(resumeOtherSessions: state.activeSessionCount > 0)
+                state.onSoundEvent?(.agyComplete)
+                state.say("\(tag)Antigravity 完工啦，快回来看看结果喵~", mood: .proud, duration: 5.0)
+            }
+
+        default:
+            break
+        }
+    }
+
+    private static func extractWorkspaceName(from payload: AntigravityHookPayload) -> String? {
+        if let first = payload.workspacePaths?.first, !first.isEmpty {
+            return URL(fileURLWithPath: first).lastPathComponent
+        }
+        if let cwd = payload.cwd, !cwd.isEmpty {
+            return URL(fileURLWithPath: cwd).lastPathComponent
+        }
+        return nil
+    }
+
+    public static func friendlyToolLabel(_ toolName: String) -> String {
+        switch toolName {
+        case "edit_file", "write_file": return "改写代码"
+        case "run_command": return "终端命令"
+        case "read_file": return "读取文件"
+        case "invoke_subagent": return "召唤子Agent"
+        case "run_workflow": return "编排工作流"
+        case "search_web": return "网页检索"
+        default:
+            return toolName.isEmpty ? "工具调用" : toolName.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+}

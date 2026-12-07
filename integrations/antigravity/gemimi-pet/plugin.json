@@ -1,0 +1,13 @@
+{
+  "name": "gemimi-pet",
+  "displayName": "星芒哈基米 · GemimiPet Bridge",
+  "version": "1.1.0",
+  "description": "连接星芒哈基米桌面挂件与 Antigravity：实时同步 AI 思考、改写代码与终端动作，并在后台长任务完工或报错时通过清脆风铃与气泡提醒。",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/Skyminers/KeyboardPet",
+  "suggestedPrompts": [
+    "帮我运行全量单元测试并汇报结果",
+    "重构当前模块并保持所有测试通过",
+    "检查当前仓库状态并总结最近的改动"
+  ]
+}

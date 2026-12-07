@@ -11,7 +11,12 @@ public enum SoundEffectKind {
     case boing
     case squish
     case typePop
+    case typeSpace
+    case typeEnter
+    case cozySip
     case unlockCard
+    case agyComplete
+    case agyAlert
 }
 
 @MainActor
@@ -49,7 +54,7 @@ public final class CuteSoundSynthesizer {
 
     public func play(_ kind: SoundEffectKind, muted: Bool, typingSoundEnabled: Bool) {
         guard !muted else { return }
-        if kind == .typePop && !typingSoundEnabled { return }
+        if (kind == .typePop || kind == .typeSpace || kind == .typeEnter) && !typingSoundEnabled { return }
         if !isReady {
             setupEngine()
             guard isReady else { return }
@@ -62,24 +67,40 @@ public final class CuteSoundSynthesizer {
         let buffer: AVAudioPCMBuffer?
         switch kind {
         case .meow:
-            buffer = makePitchGlide(startFreq: 560, midFreq: 780, endFreq: 490, duration: 0.24, gain: 0.38)
+            buffer = makePitchGlide(startFreq: 520, midFreq: 710, endFreq: 470, duration: 0.24, gain: 0.30)
         case .purr:
-            buffer = makePurrTrill(duration: 0.28, gain: 0.28)
+            buffer = makePurrTrill(duration: 0.30, gain: 0.24)
         case .hiss:
-            buffer = makeWhiteNoiseBurst(duration: 0.20, gain: 0.25)
+            buffer = makeWhiteNoiseBurst(duration: 0.18, gain: 0.20)
         case .coin:
-            buffer = makeArpeggio(freqs: [987.77, 1318.51], noteDuration: 0.075, gain: 0.34)
+            buffer = makeSoftHarmonicBell(freqs: [783.99, 1174.66], duration: 0.22, gain: 0.24)
         case .levelUp, .unlockCard:
-            buffer = makeArpeggio(freqs: [659.25, 880.0, 1046.50, 1318.51], noteDuration: 0.07, gain: 0.36)
+            buffer = makeSoftHarmonicBell(freqs: [587.33, 880.0, 1174.66], duration: 0.28, gain: 0.25)
         case .pop:
-            buffer = makePitchGlide(startFreq: 420, midFreq: 690, endFreq: 760, duration: 0.08, gain: 0.30)
+            buffer = makeCreamyKeyThock(baseFreq: 195, duration: 0.045, gain: 0.22)
         case .boing:
-            buffer = makePitchGlide(startFreq: 280, midFreq: 520, endFreq: 390, duration: 0.18, gain: 0.32)
+            buffer = makePitchGlide(startFreq: 280, midFreq: 480, endFreq: 370, duration: 0.18, gain: 0.24)
         case .squish:
-            buffer = makePitchGlide(startFreq: 360, midFreq: 210, endFreq: 310, duration: 0.14, gain: 0.32)
+            buffer = makePitchGlide(startFreq: 340, midFreq: 210, endFreq: 290, duration: 0.14, gain: 0.24)
         case .typePop:
-            let jitter = Double.random(in: -35...45)
-            buffer = makePitchGlide(startFreq: 520 + jitter, midFreq: 680 + jitter, endFreq: 640 + jitter, duration: 0.035, gain: 0.14)
+            // ASMR Creamy PBT Mechanical Switch "Thock" (warm woody 145~185Hz body + cushioned transient, zero harsh beep!)
+            let jitter = Double.random(in: -16...18)
+            buffer = makeCreamyKeyThock(baseFreq: 162 + jitter, duration: 0.042, gain: 0.24)
+        case .typeSpace:
+            // Deeper, fuller stabilized Spacebar thock
+            buffer = makeCreamyKeyThock(baseFreq: 118 + Double.random(in: -6...6), duration: 0.054, gain: 0.28)
+        case .typeEnter:
+            // Satisfying resonant Enter key thock
+            buffer = makeCreamyKeyThock(baseFreq: 132 + Double.random(in: -6...6), duration: 0.050, gain: 0.27)
+        case .cozySip:
+            // Warm ceramic cup chime + cozy sigh harmonic
+            buffer = makeSoftHarmonicBell(freqs: [523.25, 659.25, 783.99], duration: 0.32, gain: 0.20)
+        case .agyComplete:
+            // Warm crystal wind-chime ("Dmaj9: D5 -> F#5 -> A5 -> E6") with silky exponential decay
+            buffer = makeSoftHarmonicBell(freqs: [587.33, 739.99, 880.00, 1318.51], duration: 0.42, gain: 0.24)
+        case .agyAlert:
+            // Soft muted marimba-like two-note nudge (non-startling!)
+            buffer = makeSoftHarmonicBell(freqs: [587.33, 440.00], duration: 0.26, gain: 0.22)
         }
 
         if let buffer {
@@ -150,6 +171,65 @@ public final class CuteSoundSynthesizer {
             phase += 2.0 * .pi * freq / sampleRate
             let env = sin(.pi * t) * (0.65 + 0.35 * vibrato)
             channel[i] = Float(sin(phase) * env) * gain
+        }
+        return buffer
+    }
+
+    /// Synthesizes a warm, low-passed mechanical keyboard PBT "Creamy Thock" (woody body + cushioned housing tap).
+    private func makeCreamyKeyThock(baseFreq: Double, duration: Double, gain: Float) -> AVAudioPCMBuffer? {
+        let sampleRate = format.sampleRate
+        let frameCount = AVAudioFrameCount(sampleRate * duration)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+              let channel = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = frameCount
+
+        var phase = 0.0
+        var subPhase = 0.0
+        var lpState: Float = 0.0
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / Double(frameCount)
+            // Fast pitch drop over first 12ms mimics physical keycap & plate resonant thud
+            let pitchDrop = baseFreq * (1.0 + 0.85 * exp(-t * 16.0))
+            phase += 2.0 * .pi * pitchDrop / sampleRate
+            subPhase += 2.0 * .pi * (pitchDrop * 0.5) / sampleRate
+
+            let bodyEnv = exp(-t * 7.5) * min(1.0, t * 45.0)
+            let body = (sin(phase) * 0.72 + sin(subPhase) * 0.28) * bodyEnv
+
+            // Cushioned POM stem impact transient (first ~4ms, heavily low-passed so it feels velvety, never clicky)
+            let clickEnv = exp(-t * 28.0)
+            let rawNoise = Float.random(in: -1.0...1.0)
+            lpState = lpState * 0.76 + rawNoise * 0.24
+            let cushionedTap = Double(lpState) * clickEnv * 0.55
+
+            channel[i] = Float(body + cushionedTap) * gain
+        }
+        return buffer
+    }
+
+    /// Synthesizes a warm glass/celesta harmonic chord arpeggio with gentle exponential tail (soothing, zero ear fatigue).
+    private func makeSoftHarmonicBell(freqs: [Double], duration: Double, gain: Float) -> AVAudioPCMBuffer? {
+        let sampleRate = format.sampleRate
+        let stagger = 0.055
+        let totalDuration = duration + Double(max(0, freqs.count - 1)) * stagger
+        let totalFrames = Int(sampleRate * totalDuration)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalFrames)),
+              let channel = buffer.floatChannelData?[0] else { return nil }
+        buffer.frameLength = AVAudioFrameCount(totalFrames)
+
+        for (idx, freq) in freqs.enumerated() {
+            let startFrame = Int(Double(idx) * stagger * sampleRate)
+            var phase = 0.0
+            var overtonePhase = 0.0
+            for i in startFrame..<totalFrames {
+                let localT = Double(i - startFrame) / sampleRate
+                let attack = min(1.0, localT / 0.008)
+                let decay = exp(-localT * 6.2)
+                phase += 2.0 * .pi * freq / sampleRate
+                overtonePhase += 2.0 * .pi * (freq * 2.0) / sampleRate
+                let sample = (sin(phase) * 0.86 + sin(overtonePhase) * 0.14) * attack * decay
+                channel[i] += Float(sample) * (gain / Float(max(1, freqs.count)) * 1.65)
+            }
         }
         return buffer
     }

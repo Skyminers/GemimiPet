@@ -7,6 +7,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var state: GameState!
     private var brain: GardenerBrain!
     private var typingMonitor: GlobalTypingMonitor!
+    private var agyBridge: AntigravityBridgeService!
     private var soundSynth: CuteSoundSynthesizer!
     private var islandController: DesktopIslandController!
 
@@ -22,11 +23,13 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         let soundEngine = CuteSoundSynthesizer()
         let gardenerBrain = GardenerBrain(state: gameState)
         let keyMonitor = GlobalTypingMonitor()
+        let bridgeService = AntigravityBridgeService(state: gameState, brain: gardenerBrain)
 
         self.state = gameState
         self.soundSynth = soundEngine
         self.brain = gardenerBrain
         self.typingMonitor = keyMonitor
+        self.agyBridge = bridgeService
 
         gameState.onSoundEvent = { [weak self] effect in
             guard let self else { return }
@@ -38,10 +41,21 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         keyMonitor.onKeyImpact = { [weak self] impact in
-            self?.brain.handleKeyImpact(impact)
+            self?.brain.handleUserKeyImpact(impact)
         }
         keyMonitor.onPermissionChanged = { [weak self] trusted in
             self?.state.hasInputPermission = trusted
+        }
+        gameState.onInputModeChanged = { [weak self] mode in
+            guard let self else { return }
+            if !mode.allowsAntigravity {
+                self.brain.stopAIChoreographyLoop()
+            }
+            if mode.allowsUserKeyboard {
+                self.typingMonitor.start()
+            } else {
+                self.typingMonitor.stop()
+            }
         }
 
         setupStatusBarAndPopover()
@@ -60,18 +74,23 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         islandController.show()
 
         gardenerBrain.start()
-        keyMonitor.start()
+        if gameState.save.inputMode.allowsUserKeyboard {
+            keyMonitor.start()
+        }
+        bridgeService.start()
 
-        gameState.say("其实我什么都知道喵~ 敲敲键盘，星光就会飘进小花盆里哦！", mood: .happy, duration: 4.5)
+        gameState.say("本喵在桌角安静陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        agyBridge?.stop()
         typingMonitor?.stop()
         brain?.stop()
         state?.persistSave()
     }
 
     private func quitCleanly() {
+        agyBridge?.stop()
         state?.persistSave()
         NSApp.terminate(nil)
     }
@@ -81,23 +100,26 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusBarAndPopover() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "哈基米")
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "星芒哈基米")
             button.imagePosition = .imageLeading
-            button.title = " \(state.save.starCoins)"
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            button.title = ""
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
             button.target = self
             button.action = #selector(handleStatusItemClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        state.$save
-            .map { payload -> String in
-                let ready = payload.activeOrders.filter { $0.canFulfill(using: payload.cropBarn) }.count
-                return ready > 0 ? " \(payload.starCoins) · \(ready)单" : " \(payload.starCoins)"
-            }
-            .removeDuplicates()
-            .sink { [weak self] statusTitle in
-                self?.statusItem.button?.title = statusTitle
+        Publishers.CombineLatest(state.$activeSessions, state.$focusEndAt)
+            .sink { [weak self] sessions, focusEnd in
+                guard let self else { return }
+                if let end = focusEnd, end > Date() {
+                    let mins = max(1, Int(ceil(end.timeIntervalSinceNow / 60.0)))
+                    self.statusItem.button?.title = " \(mins)m"
+                } else if !sessions.isEmpty {
+                    self.statusItem.button?.title = sessions.count > 1 ? " AI×\(sessions.count)" : " AI"
+                } else {
+                    self.statusItem.button?.title = ""
+                }
             }
             .store(in: &cancellables)
 
@@ -121,6 +143,18 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
             let menu = NSMenu()
             menu.addItem(withTitle: "打开面板", action: #selector(openPopoverFromMenuBar), keyEquivalent: "")
+            menu.addItem(.separator())
+            for mode in CompanionInputMode.allCases {
+                let item = NSMenuItem(
+                    title: "模式：\(mode.shortTitle)",
+                    action: #selector(selectInputModeFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                item.representedObject = mode.rawValue
+                item.state = (state.save.inputMode == mode) ? .on : .off
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
             let clickItem = NSMenuItem(
                 title: state.save.clickThroughLocked ? "关闭鼠标穿透" : "开启鼠标穿透",
                 action: #selector(toggleClickThrough),
@@ -167,6 +201,13 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleClickThrough() {
         state.save.clickThroughLocked.toggle()
         state.persistSave()
+    }
+
+    @objc private func selectInputModeFromMenu(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let mode = CompanionInputMode(rawValue: raw) {
+            state.setInputMode(mode)
+        }
     }
 
     @objc private func quitAction() {
