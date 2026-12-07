@@ -1,5 +1,6 @@
 #!/bin/sh
 # Ultra-fast (< 2ms) passive bridge from Antigravity lifecycle hooks to GemimiPet.
+PATH="/usr/bin:/bin:$PATH"
 MODE="${1:-other}"
 DIR="$HOME/Library/Application Support/GemimiPet"
 FLAG="$DIR/agy_listening.flag"

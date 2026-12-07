@@ -32,8 +32,10 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-# Copy sprite assets & SwiftPM resource bundle
+# Copy sprite assets, Antigravity plugin reference bundle & SwiftPM resource bundle
 cp Sources/GemimiPet/Resources/*.png "${RESOURCES_DIR}/"
+mkdir -p "${RESOURCES_DIR}/antigravity-plugin"
+cp -R integrations/antigravity/gemimi-pet "${RESOURCES_DIR}/antigravity-plugin/"
 if [[ -d "${BIN_DIR}/${APP_NAME}_${APP_NAME}.bundle" ]]; then
     cp -R "${BIN_DIR}/${APP_NAME}_${APP_NAME}.bundle" "${RESOURCES_DIR}/"
 fi
@@ -73,10 +75,15 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>星芒哈基米仅在本地感知按键节奏以驱动左右手打字动画与键帽星光特效，绝不记录、存储或联网上传任何按键内容。</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>星芒哈基米仅在本地感知按键节奏以驱动左右手打字动画与键帽星光特效，绝不记录、存储或联网上传任何按键内容。</string>
 </dict>
 </plist>
 EOF
 
+xattr -cr "${BUNDLE_DIR}" 2>/dev/null || true
 SIGN_ARGS=(--force --deep --sign "${CODESIGN_IDENTITY}")
 if [[ "${CODESIGN_IDENTITY}" != "-" ]]; then
     SIGN_ARGS+=(--options runtime --timestamp)

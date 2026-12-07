@@ -31,6 +31,9 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         self.typingMonitor = keyMonitor
         self.agyBridge = bridgeService
 
+        // Ensure global Antigravity plugin (`~/.gemini/config/plugins/gemimi-pet/`) is auto-installed & up-to-date on ANY Mac!
+        _ = AntigravityBridgeService.ensureGlobalPluginUpToDate()
+
         gameState.onSoundEvent = { [weak self] effect in
             guard let self else { return }
             self.soundSynth.play(
@@ -48,8 +51,12 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         }
         gameState.onInputModeChanged = { [weak self] mode in
             guard let self else { return }
-            if !mode.allowsAntigravity {
+            if mode.allowsAntigravity {
+                _ = AntigravityBridgeService.ensureGlobalPluginUpToDate()
+                self.agyBridge.start()
+            } else {
                 self.brain.stopAIChoreographyLoop()
+                self.agyBridge.stop()
             }
             if mode.allowsUserKeyboard {
                 self.typingMonitor.start()
@@ -77,7 +84,9 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         if gameState.save.inputMode.allowsUserKeyboard {
             keyMonitor.start()
         }
-        bridgeService.start()
+        if gameState.save.inputMode.allowsAntigravity {
+            bridgeService.start()
+        }
 
         gameState.say("本喵在桌角安静陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
     }

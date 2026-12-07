@@ -22,16 +22,15 @@
 
 ## 核心亮点
 
-- **Antigravity 原生多会话状态守望者（三档模式自由切换）**
-  - 内置标准 Antigravity 插件（[`integrations/antigravity/gemimi-pet`](integrations/antigravity/gemimi-pet)），支持 **`仅键盘` / `仅AI` / `双端兼听`** 三档监听模式一键切换（双端模式下手指敲字优先跟手，停手自动切回 AI 律动）。
-  - **多会话并发感知 & 8 幕随机猫猫微剧场**：支持同时守望多个 Antigravity 会话；AI 运行时自动串联「歪头沉思、词组簇变速连打、敲错扁嘴退格重写、逐行扫读双点头、闭眼抖耳伸懒腰」等非重复微动作，彻底告别机械死板循环。
-  - **完工清脆风铃 & 异常预警**：后台长任务跑完时触发开心弹跳 + 清脆大九度风铃 + 完工气泡；命令报错或异常中断时第一时间傲娇提醒。
-- **双通道 Metal 类 Live2D 实时渲染**
-  - **独立 18 节等长骨骼链猫尾**：猫尾独立于角色底图之后，采用等弧长条带骨骼网格驱动，体积恒定不拉伸，自然穿插在长卷发后方柔顺摆动。
-  - **刚体微歪头与敲键打击感**：支持鼠标光标视线跟随、自然眨眼（含偶发双眨眼）、敲击瞬间上半身整体发力微沉回弹，以及呆毛与猫耳尖的二次弹簧追随。
-- **硬件级键盘分区映射**
-  - 基于 macOS `IOHIDManager`（搭配 `CGEventTap` 备选通道），无论在中文拼音输入法组词、终端安全输入模式还是双指极速连打下均零漏键。
-  - 按面对面真实视角映射左右手与键帽列位，支持同手连拍微抬手、**空格键**金紫长条光带与**回车键**三连星尘飘散。
+- **Antigravity 原生开箱即连 & 3D 悬浮全息查阅屏（三档模式自由切换）**
+  - **任意 Mac 启动即自动配好插件**：应用启动时自动在 `~/.gemini/config/plugins/gemimi-pet` 部署并保持更新标准 Antigravity 全局插件（[`integrations/antigravity/gemimi-pet`](integrations/antigravity/gemimi-pet)），无需手动搬运配置、无需重启 Antigravity。支持 **`仅键盘` / `仅AI` / `双端兼听`** 三档模式一键切换。
+  - **3D 等轴全息透明屏 & 8 幕随机猫猫微剧场**：AI 查阅文件与深度推理时，哈基米视线正前方会展开与桌面键盘同透视角的 3D 半透明全息屏幕（代码行与眼球扫视实时联动）；编码时自动串联「歪头沉思、词组簇变速连打、敲错扁嘴退格重写、逐行扫读双点头、闻拿铁微笑抖耳」等非重复微动作，任务完工时触发清脆风铃庆祝。
+- **双通道 Metal 类 Live2D 渲染 & 零叠影眨眼桥接（Blink-Bridge）表情系统**
+  - **8 态灵动表情 + 真实眨眼桥接切换**：内置常态微笑、弯眼开心笑、俏皮眨单眼吐小舌、星星眼灵感闪耀、认真盯屏 `'o'` 嘴思索、傲娇害羞脸红、恬静闭眼与托腮鼓脸 8 种表情；采用三段式「物理闭眼缓冲 → 闭眼顶点无感换脸 → 弹性睁眼」切换与说话音节动口型，边打字也能自然流露情绪，全程零半透明重影。
+  - **独立 18 节等长骨骼链猫尾 & 热拿铁蒸汽**：猫尾采用等弧长条带骨骼网格驱动，体积恒定柔顺摆动；桌角星芒拉花拿铁杯飘起零 CPU 开销的程序化热气。
+- **全机型 5×14 逐键星光同源映射（Apple Silicon + Intel 通用）**
+  - 基于 macOS `IOHIDManager` + 去重 `CGEventTap` 双通道融合，完美覆盖内置/外接机械键盘、蓝牙键盘、安全输入模式以及 Apple 通用控制（Universal Control）/ 远程桌面输入。
+  - 5 行 × 14 列逐键等轴键帽定位，**按下哪颗键就点亮哪颗键帽并从同一键帽中心升起星光**，配备等轴切变严丝合缝的空格光带与回车三连星尘。
 - **心流脉搏与智能护眼/番茄专注**
   - 一页式极简原生控制卡片，按自然日无压力展示**今日敲击、有效心流时长、AI 完工次数**。
   - 支持一键开启 **25 分钟番茄专注钟**，以及**离席 5 分钟自动重置的智能久坐护眼提醒**；采用无焦点悬浮窗（`NSPanel` `.nonactivatingPanel`），点击互动绝不抢夺当前编辑器焦点。
@@ -53,13 +52,10 @@
    open /Applications/GemimiPet.app
    ```
 
-### 2. 开启键盘联动权限
+### 2. 开启键盘联动权限 & Antigravity 自动接入
 
-macOS 安全机制要求第三方打字精灵类应用获得授权后才能感知后台按键节奏：
-
-1. 首次启动后，点击桌宠正下方的紫色 **「开键盘权限」** 按钮（会自动打开 **系统设置 → 隐私与安全性 → 输入监控**）。
-2. 在列表中勾选开启 **GemimiPet（或 星芒哈基米）**。
-3. 点击桌宠下方右侧的 **「↻生效」** 按钮重启连接，底部提示条自动消失即代表硬件级键盘联动已接通。
+1. **Antigravity 自动接入（零配置）**：只要启动过一次 **GemimiPet.app**，全局联动插件就会自动写入 `~/.gemini/config/plugins/gemimi-pet` 并即时生效，直接在任意项目中使用 Antigravity 即可看到联动。
+2. **开启键盘感应**：首次启动后点击哈基米下方的 **「开启键盘感应」** 胶囊（若为版本升级会自动清理旧版签名缓存），在自动弹出的 **系统设置 → 隐私与安全性 → 输入监控** 中打开 **星芒哈基米** 开关，按提示重启应用即可接通全键盘联动。
 
 ---
 
@@ -103,22 +99,19 @@ make run
 执行发布脚本会自动跑完单元测试、生成圆角应用图标、封装 `.app`、制作带 `/Applications` 快捷方式的压缩 `.dmg` 镜像、打包 `.zip` 归档并输出 `SHA256SUMS.txt` 校验文件：
 
 ```bash
-# 构建当前架构发行包（版本号默认读取根目录 VERSION 文件，也可手动传入如 1.1.0）
+# 默认构建 Apple Silicon + Intel 双架构通用发行包 (Universal Binary，版本号默认读取 VERSION)
 make release
-# 或等价执行：./scripts/release.sh 1.0.0
-
-# 构建 Apple Silicon + Intel 双架构通用包 (Universal Binary)
-make release-universal
+# 或等价执行：UNIVERSAL=1 ./scripts/release.sh 1.2.0
 ```
 
 构建完成后，`dist/` 目录将产出以下标准发行文件：
 
 ```text
 dist/
-├── GemimiPet.app                              # 原生 macOS 应用包
-├── GemimiPet-v1.0.0-macOS-arm64.dmg           # 标准拖拽安装镜像
-├── GemimiPet-v1.0.0-macOS-arm64.zip           # 归档压缩包（适配直接分发 / Homebrew Cask）
-└── SHA256SUMS.txt                             # SHA-256 完整性校验清单
+├── GemimiPet.app                                 # 原生 macOS 双架构通用应用包 (arm64 + x86_64)
+├── GemimiPet-v1.2.0-macOS-universal.dmg          # 标准拖拽安装镜像
+├── GemimiPet-v1.2.0-macOS-universal.zip          # 归档压缩包（适配直接分发 / Homebrew Cask）
+└── SHA256SUMS.txt                                # SHA-256 完整性校验清单
 ```
 
 #### 可选：Developer ID 签名与 Apple 公证
@@ -127,7 +120,7 @@ dist/
 ```bash
 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="your-notarytool-keychain-profile" \
-UNIVERSAL=1 ./scripts/release.sh 1.0.0
+UNIVERSAL=1 ./scripts/release.sh 1.2.0
 ```
 
 ### GitHub Actions 自动化发布
@@ -136,10 +129,10 @@ UNIVERSAL=1 ./scripts/release.sh 1.0.0
 - **日常推送 / PR**：自动在 `macos-14` 环境运行 `swift test` 持续集成检查。
 - **版本发版**：更新 `VERSION` 文件后推送 `v*` 标签，GitHub Actions 将自动构建 Universal 双架构 `.dmg`、`.zip` 与 `SHA256SUMS.txt` 并创建 GitHub Release：
   ```bash
-  echo "1.0.0" > VERSION
+  echo "1.2.0" > VERSION
   git add VERSION
-  git commit -m "chore: release v1.0.0"
-  git tag v1.0.0
+  git commit -m "chore: release v1.2.0"
+  git tag v1.2.0
   git push origin main --tags
   ```
 

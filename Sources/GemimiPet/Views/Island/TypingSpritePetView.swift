@@ -118,15 +118,16 @@ public struct TypingSpritePetView: View {
     }
 
     private var hasActiveParticles: Bool {
-        !state.starlightParticles.isEmpty || !state.popups.isEmpty
+        !state.starlightParticles.isEmpty || !state.keyGlowPulses.isEmpty || !state.popups.isEmpty
     }
 
     public var body: some View {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .topLeading) {
-                // 1. Direct-bridged Metal Live2D Renderer (includes 0% CPU cozy latte steam wisps!)
+                // 1. Direct-bridged Metal Live2D Renderer (decoupled 7-expression facial rig + 3D hologram + latte steam!)
                 Live2DPetMetalView(
                     idleOrMoodPose: baseMoodPose,
+                    facialExpression: state.activeExpression,
                     bridge: state.live2dBridge
                 )
                 .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
@@ -492,48 +493,80 @@ public struct TypingSpritePetView: View {
         let s = Self.spriteDisplaySize
         return ZStack {
             Canvas { ctx, size in
-                if let glowPt = state.lastKeyGlowPoint,
-                   let glowAt = state.lastKeyGlowAt {
-                    let age = now.timeIntervalSince(glowAt)
-                    let maxAge: Double = (state.lastKeyGlowKind == .enterKey) ? 0.34 : 0.24
-                    if age < maxAge {
-                        let alpha = (1.0 - age / maxAge) * 0.90
-                        let center = CGPoint(x: glowPt.x * size.width, y: glowPt.y * size.height)
+                // 1. Simultaneous per-keycap isometric highlights (every pressed key glows flush on its exact keycap top face!)
+                let uScale = size.width / 222.0
+                for pulse in state.keyGlowPulses {
+                    let age = now.timeIntervalSince(pulse.createdAt)
+                    if age >= 0 && age < pulse.maxAge {
+                        let alpha = pow(1.0 - age / pulse.maxAge, 1.35) * 0.94
+                        let center = CGPoint(x: pulse.spot.x * size.width, y: pulse.spot.y * size.height)
 
-                        if state.lastKeyGlowKind == .spacebar {
-                            ctx.drawLayer { l in
-                                l.translateBy(x: center.x, y: center.y)
-                                l.rotate(by: .degrees(-10.2))
-                                let barRect = CGRect(x: -19, y: -3.5, width: 38, height: 7)
+                        ctx.drawLayer { l in
+                            l.translateBy(x: center.x, y: center.y)
+
+                            if pulse.kind == .spacebar {
+                                // Pixel-fitted isometric sheared parallelogram matching the foreshortened golden Spacebar top face!
+                                let rad = -8.6 * CGFloat.pi / 180.0
+                                let shear: CGFloat = 0.62
+                                l.concatenate(CGAffineTransform(
+                                    a: cos(rad),
+                                    b: sin(rad),
+                                    c: cos(rad) * shear - sin(rad) * 0.92,
+                                    d: sin(rad) * shear + cos(rad) * 0.92,
+                                    tx: 0,
+                                    ty: 0
+                                ))
+
+                                let kw: CGFloat = 33.4 * uScale
+                                let kh: CGFloat = 2.9 * uScale
+                                let bevelGlowRect = CGRect(x: -kw * 0.53, y: -kh * 0.62, width: kw * 1.06, height: kh * 1.50)
                                 l.fill(
-                                    Path(roundedRect: barRect, cornerRadius: 3.5),
+                                    Path(roundedRect: bevelGlowRect, cornerRadius: 1.6 * uScale),
+                                    with: .color(Color(red: 1.0, green: 0.91, blue: 0.62).opacity(alpha * 0.30))
+                                )
+
+                                let barRect = CGRect(x: -kw * 0.5, y: -kh * 0.5, width: kw, height: kh)
+                                l.fill(
+                                    Path(roundedRect: barRect, cornerRadius: 1.25 * uScale),
                                     with: .linearGradient(
                                         Gradient(colors: [
-                                            Color(red: 1.0, green: 0.94, blue: 0.68).opacity(alpha),
-                                            Color(red: 0.84, green: 0.70, blue: 1.0).opacity(alpha)
+                                            Color(red: 1.0, green: 0.97, blue: 0.80).opacity(alpha * 0.82),
+                                            Color(red: 0.92, green: 0.80, blue: 1.0).opacity(alpha * 0.78)
                                         ]),
-                                        startPoint: CGPoint(x: -19, y: 0),
-                                        endPoint: CGPoint(x: 19, y: 0)
+                                        startPoint: CGPoint(x: -kw * 0.5, y: 0),
+                                        endPoint: CGPoint(x: kw * 0.5, y: 0)
+                                    )
+                                )
+                            } else {
+                                l.rotate(by: .degrees(-10.2))
+                                let kw: CGFloat = ((pulse.kind == .enterKey) ? 14.6 : 10.5) * uScale
+                                let kh: CGFloat = ((pulse.kind == .enterKey) ? 5.8 : 6.4) * uScale
+                                let haloR = kw * 0.92
+                                l.fill(
+                                    Path(ellipseIn: CGRect(x: -haloR, y: -haloR * 0.62, width: haloR * 2, height: haloR * 1.24)),
+                                    with: .radialGradient(
+                                        Gradient(colors: [
+                                            Color(red: 1.0, green: 0.92, blue: 0.68).opacity(alpha * 0.50),
+                                            .clear
+                                        ]),
+                                        center: .zero,
+                                        startRadius: 0,
+                                        endRadius: haloR
+                                    )
+                                )
+                                let capRect = CGRect(x: -kw * 0.5, y: -kh * 0.5, width: kw, height: kh)
+                                l.fill(
+                                    Path(roundedRect: capRect, cornerRadius: 2.1 * uScale),
+                                    with: .linearGradient(
+                                        Gradient(colors: [
+                                            Color(red: 1.0, green: 0.97, blue: 0.82).opacity(alpha * 0.90),
+                                            Color(red: 0.85, green: 0.72, blue: 1.0).opacity(alpha * 0.86)
+                                        ]),
+                                        startPoint: CGPoint(x: 0, y: -kh * 0.5),
+                                        endPoint: CGPoint(x: 0, y: kh * 0.5)
                                     )
                                 )
                             }
-                        } else {
-                            let baseR: CGFloat = (state.lastKeyGlowKind == .enterKey) ? 21 : 13.5
-                            let r: CGFloat = max(4, baseR - CGFloat(age * 26))
-                            let glowRect = CGRect(x: center.x - r, y: center.y - r * 0.62, width: r * 2, height: r * 1.24)
-                            ctx.fill(
-                                Path(ellipseIn: glowRect),
-                                with: .radialGradient(
-                                    Gradient(colors: [
-                                        Color(red: 1.0, green: 0.95, blue: 0.72).opacity(alpha),
-                                        Color(red: 0.76, green: 0.60, blue: 1.0).opacity(alpha * 0.55),
-                                        .clear
-                                    ]),
-                                    center: center,
-                                    startRadius: 1,
-                                    endRadius: r
-                                )
-                            )
                         }
                     }
                 }

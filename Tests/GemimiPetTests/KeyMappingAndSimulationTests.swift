@@ -69,4 +69,56 @@ final class KeyMappingAndSimulationTests: XCTestCase {
         brain.step(dt: 0.20)
         XCTAssertEqual(state.typingCombo, 0)
     }
+
+    func testPerKeyDistinctnessMugClearanceAndExactStarOriginLock() {
+        // 1. Distinct rows & columns must map to distinct keycaps and stay clear of the latte mug (`x <= 0.745`)
+        let qSpot = KeyZoneImpact.fromHIDUsage(0x14).keySpot
+        let aSpot = KeyZoneImpact.fromHIDUsage(0x04).keySpot
+        let zSpot = KeyZoneImpact.fromHIDUsage(0x1D).keySpot
+        let wSpot = KeyZoneImpact.fromHIDUsage(0x1A).keySpot
+        let eSpot = KeyZoneImpact.fromHIDUsage(0x08).keySpot
+
+        XCTAssertNotEqual(qSpot, aSpot)
+        XCTAssertNotEqual(aSpot, zSpot)
+        XCTAssertNotEqual(qSpot, wSpot)
+        XCTAssertNotEqual(wSpot, eSpot)
+
+        for usage: UInt32 in 0x04...0x38 {
+            let spot = KeyZoneImpact.fromHIDUsage(usage).keySpot
+            XCTAssertLessThanOrEqual(spot.x, 0.745, "Key usage \(usage) encroached into the latte mug region")
+            XCTAssertGreaterThanOrEqual(spot.x, 0.345)
+        }
+
+        // 2. Exact 1:1 coordinate parity between HID usage and macOS virtual keycode for individual letters
+        let pairs: [(UInt32, Int)] = [
+            (0x14, kVK_ANSI_Q), (0x1A, kVK_ANSI_W), (0x08, kVK_ANSI_E), (0x15, kVK_ANSI_R),
+            (0x04, kVK_ANSI_A), (0x16, kVK_ANSI_S), (0x07, kVK_ANSI_D), (0x09, kVK_ANSI_F),
+            (0x1D, kVK_ANSI_Z), (0x13, kVK_ANSI_P), (0x0F, kVK_ANSI_L), (0x10, kVK_ANSI_M)
+        ]
+        for (hid, vk) in pairs {
+            XCTAssertEqual(
+                KeyZoneImpact.fromHIDUsage(hid).keySpot,
+                KeyZoneImpact.fromMacKeyCode(UInt16(vk)).keySpot
+            )
+        }
+
+        // 3. Multi-key glow persistence & exact 1:1 origin match between pressed keycap glow and rising starlight
+        let (state, url) = makeIsolatedState()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let brain = GardenerBrain(state: state)
+
+        let sequence: [UInt32] = [0x14, 0x2C, 0x13] // Q -> Space -> P
+        for usage in sequence {
+            let impact = KeyZoneImpact.fromHIDUsage(usage)
+            brain.handleKeyImpact(impact)
+            guard let latestGlow = state.keyGlowPulses.last,
+                  let latestStar = state.starlightParticles.last else {
+                return XCTFail("Expected keycap glow and starlight particle on key press")
+            }
+            XCTAssertEqual(latestGlow.spot, impact.keySpot)
+            XCTAssertEqual(latestStar.startX, impact.keySpot.x, accuracy: 1e-6)
+            XCTAssertEqual(latestStar.startY, impact.keySpot.y - 0.006, accuracy: 1e-6)
+        }
+        XCTAssertEqual(state.keyGlowPulses.count, 3, "Rapid typing must preserve simultaneous fading keycap glows")
+    }
 }

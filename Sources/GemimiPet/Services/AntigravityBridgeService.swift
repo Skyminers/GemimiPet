@@ -7,7 +7,7 @@ public enum AntigravityActivityPhase: Equatable {
     case thinking(workspace: String?)
     case editingCode(fileName: String?)
     case runningCommand
-    case researching(toolName: String)
+    case researching(label: String)
 }
 
 public struct AntigravityHookPayload: Decodable {
@@ -52,6 +52,7 @@ public enum AnyDecodableValue: Decodable, Equatable {
 @MainActor
 public final class AntigravityBridgeService {
     nonisolated public static let pluginDirectoryName = "gemimi-pet"
+    nonisolated public static let currentPluginVersion = "1.2.0"
 
     private weak var state: GameState?
     private weak var brain: GardenerBrain?
@@ -94,10 +95,28 @@ public final class AntigravityBridgeService {
     }
 
     nonisolated public static func isGlobalPluginInstalled() -> Bool {
-        let pluginJSON = globalPluginDirectoryURL().appendingPathComponent("plugin.json")
-        let hooksJSON = globalPluginDirectoryURL().appendingPathComponent("hooks.json")
+        let root = globalPluginDirectoryURL()
+        let pluginJSON = root.appendingPathComponent("plugin.json")
+        let hooksJSON = root.appendingPathComponent("hooks.json")
+        let hookScript = root.appendingPathComponent("hooks/notify_pet.sh")
         return FileManager.default.fileExists(atPath: pluginJSON.path)
             && FileManager.default.fileExists(atPath: hooksJSON.path)
+            && FileManager.default.fileExists(atPath: hookScript.path)
+    }
+
+    /// Automatically installs or upgrades `~/.gemini/config/plugins/gemimi-pet/` on launch so ANY Mac connects to Antigravity out-of-the-box!
+    @discardableResult
+    nonisolated public static func ensureGlobalPluginUpToDate() -> Bool {
+        let root = globalPluginDirectoryURL()
+        let pluginJSON = root.appendingPathComponent("plugin.json")
+        let hookScript = root.appendingPathComponent("hooks/notify_pet.sh")
+        if isGlobalPluginInstalled(),
+           FileManager.default.isExecutableFile(atPath: hookScript.path),
+           let text = try? String(contentsOf: pluginJSON, encoding: .utf8),
+           text.contains("\"version\": \"\(currentPluginVersion)\"") {
+            return true
+        }
+        return installOrUpdateGlobalPlugin()
     }
 
     /// Installs or refreshes the lightweight `gemimi-pet` plugin into `~/.gemini/config/plugins/gemimi-pet/`
@@ -137,8 +156,8 @@ public final class AntigravityBridgeService {
             {
               "name": "gemimi-pet",
               "displayName": "星芒哈基米 · GemimiPet Bridge",
-              "version": "1.1.0",
-              "description": "连接星芒哈基米桌面挂件与 Antigravity：实时同步 AI 思考、改写代码与终端动作，并在后台长任务完工或报错时通过清脆风铃与气泡提醒。",
+              "version": "\(currentPluginVersion)",
+              "description": "连接星芒哈基米桌面挂件与 Antigravity：实时同步 AI 思考、3D 全息查阅、改写代码与终端动作，并在后台任务完工或报错时通过清脆风铃与气泡提醒。",
               "logo": "assets/logo.svg",
               "repository": "https://github.com/Skyminers/KeyboardPet",
               "suggestedPrompts": [
@@ -156,14 +175,14 @@ public final class AntigravityBridgeService {
                 "SessionStart": [
                   {
                     "type": "command",
-                    "command": "./hooks/notify_pet.sh session_start",
+                    "command": "/bin/sh ./hooks/notify_pet.sh session_start",
                     "timeout": 5
                   }
                 ],
                 "PreInvocation": [
                   {
                     "type": "command",
-                    "command": "./hooks/notify_pet.sh pre_invocation",
+                    "command": "/bin/sh ./hooks/notify_pet.sh pre_invocation",
                     "timeout": 5
                   }
                 ],
@@ -173,7 +192,7 @@ public final class AntigravityBridgeService {
                     "hooks": [
                       {
                         "type": "command",
-                        "command": "./hooks/notify_pet.sh post_tool",
+                        "command": "/bin/sh ./hooks/notify_pet.sh post_tool",
                         "timeout": 5
                       }
                     ]
@@ -182,7 +201,7 @@ public final class AntigravityBridgeService {
                 "Stop": [
                   {
                     "type": "command",
-                    "command": "./hooks/notify_pet.sh stop",
+                    "command": "/bin/sh ./hooks/notify_pet.sh stop",
                     "timeout": 5
                   }
                 ]
@@ -194,6 +213,7 @@ public final class AntigravityBridgeService {
             let script = """
             #!/bin/sh
             # Ultra-fast (< 2ms) passive bridge from Antigravity lifecycle hooks to GemimiPet.
+            PATH="/usr/bin:/bin:$PATH"
             MODE="${1:-other}"
             DIR="$HOME/Library/Application Support/GemimiPet"
             FLAG="$DIR/agy_listening.flag"
@@ -235,6 +255,7 @@ public final class AntigravityBridgeService {
 
     public func start() {
         stop()
+        try? FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
         try? "1".write(to: listeningFlagURL, atomically: true, encoding: .utf8)
         // Start fresh on launch so stale historical events never replay
         try? Data().write(to: eventsFileURL, options: .atomic)
@@ -389,10 +410,11 @@ public final class AntigravityBridgeService {
                 )
                 brain?.triggerAntigravityPulse(isCodeEdit: false)
             } else {
+                let detail = Self.describeResearchAction(toolName: toolName, args: payload.toolCall?.args)
                 state.upsertAntigravitySession(
                     id: sessionID,
                     workspace: workspaceName,
-                    phase: .researching(toolName: Self.friendlyToolLabel(toolName)),
+                    phase: .researching(label: detail),
                     ttl: 120
                 )
                 brain?.triggerAntigravityPulse(isCodeEdit: false)
@@ -445,12 +467,40 @@ public final class AntigravityBridgeService {
         switch toolName {
         case "edit_file", "write_file": return "改写代码"
         case "run_command": return "终端命令"
-        case "read_file": return "读取文件"
-        case "invoke_subagent": return "召唤子Agent"
+        case "read_file", "view_file", "view_file_outline", "view_code_item": return "查阅文件"
+        case "grep_search", "codebase_search": return "检索代码"
+        case "find_by_name", "list_dir": return "浏览目录"
+        case "invoke_subagent": return "协同子Agent"
         case "run_workflow": return "编排工作流"
-        case "search_web": return "网页检索"
+        case "search_web": return "检索资料"
         default:
-            return toolName.isEmpty ? "工具调用" : toolName.replacingOccurrences(of: "_", with: " ")
+            return toolName.isEmpty ? "分析上下文" : toolName.replacingOccurrences(of: "_", with: " ")
         }
+    }
+
+    public static func describeResearchAction(
+        toolName: String,
+        args: [String: AnyDecodableValue]?
+    ) -> String {
+        if toolName.contains("read_file") || toolName.contains("view_file") {
+            if let path = args?["Path"]?.stringValue ?? args?["AbsolutePath"]?.stringValue, !path.isEmpty {
+                return "查阅 \(URL(fileURLWithPath: path).lastPathComponent)"
+            }
+            return "查阅文件"
+        }
+        if toolName.contains("grep_search") || toolName.contains("codebase_search") {
+            if let q = args?["Query"]?.stringValue, !q.isEmpty {
+                let shortQ = q.count > 14 ? String(q.prefix(14)) + "…" : q
+                return "检索 \(shortQ)"
+            }
+            return "检索代码"
+        }
+        if toolName.contains("find_by_name") || toolName.contains("list_dir") {
+            return "扫描目录结构"
+        }
+        if toolName.contains("search_web") {
+            return "检索外部资料"
+        }
+        return friendlyToolLabel(toolName)
     }
 }

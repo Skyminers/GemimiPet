@@ -11,15 +11,69 @@ final class GemimiPetTests: XCTestCase {
         return (state, tempURL)
     }
 
-    func testAllSixAnimeSpritesAndMetalPipelineLoadCleanly() {
-        XCTAssertEqual(SpriteName.allCases.count, 6)
+    func testAllElevenAnimeSpritesExpressionsAndMetalPipelineLoadCleanly() {
+        XCTAssertEqual(SpriteName.allCases.count, 11)
         for sprite in SpriteName.allCases {
             XCTAssertNotNil(SpriteCatalog.image(for: sprite), "Sprite \(sprite.rawValue) must load from Resources")
         }
+        for expr in FacialExpression.allCases {
+            XCTAssertNotNil(SpriteCatalog.image(for: expr.spriteName), "Expression \(expr.rawValue) sprite must exist")
+        }
         let coordinator = Live2DPetMetalView.Coordinator()
         if coordinator.device != nil {
-            XCTAssertTrue(coordinator.isPipelineValid, "Two-pass Metal skeletal tail + rigid head shaders must compile cleanly")
+            XCTAssertTrue(coordinator.isPipelineValid, "Two-pass Metal skeletal tail + decoupled facial shader must compile cleanly")
         }
+    }
+
+    func testProgressivePettingAndContextualExpressionTransitions() {
+        let (state, url) = makeIsolatedState()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let brain = GardenerBrain(state: state)
+
+        // 1. Progressive petting: 1st -> happy/starry, 2nd -> playfulWink, 3rd -> shyBlush, 4th -> pout
+        state.handlePetClickOrPoke()
+        XCTAssertTrue([FacialExpression.happySmile, .starryAwe].contains(state.activeExpression))
+        state.handlePetClickOrPoke()
+        XCTAssertEqual(state.activeExpression, .playfulWink)
+        state.handlePetClickOrPoke()
+        XCTAssertEqual(state.currentMood, .blush)
+        XCTAssertEqual(state.activeExpression, .shyBlush)
+        state.handlePetClickOrPoke()
+        XCTAssertEqual(state.currentMood, .hiss)
+        XCTAssertEqual(state.activeExpression, .pout)
+
+        // 2. Clear override -> Antigravity research shows `.curiousFocus`
+        state.moodOverrideUntil = nil
+        state.setAntigravityActivity(.researching(label: "查阅代码"), ttl: 10)
+        XCTAssertEqual(state.activeExpression, .curiousFocus)
+
+        // 3. Clear Antigravity -> Typing combo escalates `.neutral` -> `.curiousFocus` -> `.starryAwe`
+        state.clearAllAntigravitySessions()
+        var noonComps = DateComponents()
+        noonComps.year = 2026; noonComps.month = 12; noonComps.day = 7; noonComps.hour = 14
+        let noon = Calendar.current.date(from: noonComps)!
+
+        state.refreshBaselineExpression(now: noon)
+        XCTAssertEqual(state.activeExpression, .neutral)
+
+        for i in 0..<15 {
+            brain.handleKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: noon.addingTimeInterval(Double(i) * 0.1))
+        }
+        state.refreshBaselineExpression(now: noon.addingTimeInterval(1.5))
+        XCTAssertEqual(state.activeExpression, .curiousFocus)
+
+        for i in 15..<42 {
+            brain.handleKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: noon.addingTimeInterval(Double(i) * 0.1))
+        }
+        state.refreshBaselineExpression(now: noon.addingTimeInterval(4.2))
+        XCTAssertEqual(state.activeExpression, .starryAwe)
+
+        // 4. Resting mood maps cleanly to serene closed-eye `.cozyPeace` while baseline idle stays bright `.neutral`
+        state.typingCombo = 0
+        state.idleGapSeconds = 60.0
+        state.refreshBaselineExpression(now: noon.addingTimeInterval(70.0))
+        XCTAssertEqual(state.activeExpression, .neutral)
+        XCTAssertEqual(GameState.expression(for: .sleeping), .cozyPeace)
     }
 
     func testKeystrokesAlternateHandsSpawnStardustAndTrackDailyPulse() {

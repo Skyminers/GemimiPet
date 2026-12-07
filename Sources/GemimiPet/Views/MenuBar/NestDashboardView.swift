@@ -9,7 +9,7 @@ public struct NestDashboardView: View {
     @State private var agyPluginInstalled: Bool = AntigravityBridgeService.isGlobalPluginInstalled()
 
     public static let panelWidth: CGFloat = 312
-    public static let panelHeight: CGFloat = 358
+    public static let panelHeight: CGFloat = 372
 
     private let accent = Color(red: 0.49, green: 0.41, blue: 0.88)
     private let cyanAccent = Color(red: 0.14, green: 0.62, blue: 0.80)
@@ -199,9 +199,9 @@ public struct NestDashboardView: View {
             .padding(3)
             .background(RoundedRectangle(cornerRadius: 9.5, style: .continuous).fill(Color.black.opacity(0.045)))
 
-            // Contextual Radar / Permission Status Row
-            HStack(spacing: 6) {
-                if state.save.inputMode.allowsAntigravity {
+            // Contextual Radar / Permission Status Rows
+            if state.save.inputMode.allowsAntigravity {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(agyPluginInstalled ? Color.green : Color.orange)
                         .frame(width: 6, height: 6)
@@ -232,9 +232,9 @@ public struct NestDashboardView: View {
                         .buttonStyle(.plain)
                     } else {
                         Button {
-                            state.setAntigravityActivity(.editingCode(fileName: "Demo.swift"), ttl: 7.0)
+                            state.setAntigravityActivity(.researching(label: "查阅 Live2DPetMetalView.swift"), ttl: 4.5)
                             state.onSoundEvent?(.agyComplete)
-                            state.say("✦ 小猫随机微剧场试演中喵~", mood: .proud, duration: 3.2)
+                            state.say("✦ 悬浮全息屏查阅分析试演中喵~", mood: .typing, duration: 2.6)
                         } label: {
                             Text("试演")
                                 .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -246,41 +246,48 @@ public struct NestDashboardView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                } else if !typingMonitor.isAccessibilityTrusted {
-                    Circle().fill(Color.orange).frame(width: 6, height: 6)
-                    Text("后台键盘感应未授权")
-                        .font(.system(size: 10.5, design: .rounded))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        typingMonitor.requestSystemPermissionPrompt()
-                        typingMonitor.openSystemInputMonitoringSettings()
-                    } label: {
-                        Text("去设置")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(accent)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        typingMonitor.relaunchSelf()
-                    } label: {
-                        Text("↻生效")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(accent)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Circle().fill(Color.green).frame(width: 6, height: 6)
-                    Text("硬件级物理键盘监听就绪")
-                        .font(.system(size: 10.5, design: .rounded))
-                        .foregroundStyle(.secondary)
-                    Spacer()
                 }
+                .padding(.horizontal, 3)
             }
-            .padding(.horizontal, 3)
+
+            if state.save.inputMode.allowsUserKeyboard && (!state.hasInputPermission || !state.save.inputMode.allowsAntigravity) {
+                HStack(spacing: 6) {
+                    if !state.hasInputPermission {
+                        Circle().fill(Color.orange).frame(width: 6, height: 6)
+                        Text("键盘感应需重新授权")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            typingMonitor.requestSystemPermissionPrompt()
+                            typingMonitor.openSystemInputMonitoringSettings()
+                        } label: {
+                            Text("去授权")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(accent)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            typingMonitor.relaunchSelf()
+                        } label: {
+                            Text("↻生效")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(accent)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                        Text("硬件级物理键盘监听就绪")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                }
+                .padding(.horizontal, 3)
+            }
         }
         .padding(10)
         .background(cardSurface)

@@ -70,6 +70,20 @@ public struct StarlightArcParticle: Identifiable, Equatable {
     }
 }
 
+public struct KeycapGlowPulse: Identifiable, Equatable {
+    public let id = UUID()
+    public let spot: CGPoint
+    public let kind: KeyZoneImpact.SpecialKind
+    public let createdAt: Date
+    public var maxAge: Double { kind == .enterKey ? 0.36 : 0.28 }
+
+    public init(spot: CGPoint, kind: KeyZoneImpact.SpecialKind, createdAt: Date) {
+        self.spot = spot
+        self.kind = kind
+        self.createdAt = createdAt
+    }
+}
+
 public struct FloatingPopup: Identifiable, Equatable {
     public enum Style: Equatable {
         case heart
@@ -157,6 +171,7 @@ public final class GameState: ObservableObject {
     public var nextTapUsesLeft: Bool = true
 
     @Published public var currentMood: HakimiMood = .happy
+    @Published public var activeExpression: FacialExpression = .neutral
     public var moodOverrideUntil: Date?
 
     @Published public var speechBubble: String?
@@ -168,12 +183,10 @@ public final class GameState: ObservableObject {
     public var lastUserKeystrokeAt: Date?
     @Published public var hasInputPermission: Bool = false
 
-    // Keyboard Starlight Motes & Keycap Glow
+    // Keyboard Starlight Motes & Simultaneous Multi-Keycap Glow Queue
     @Published public var starlightParticles: [StarlightArcParticle] = []
+    @Published public var keyGlowPulses: [KeycapGlowPulse] = []
     @Published public var popups: [FloatingPopup] = []
-    @Published public var lastKeyGlowPoint: CGPoint?
-    @Published public var lastKeyGlowKind: KeyZoneImpact.SpecialKind = .normal
-    @Published public var lastKeyGlowAt: Date?
 
     // MARK: - Antigravity Multi-Session Radar
     @Published public var activeSessions: [String: AntigravitySessionSnapshot] = [:]
@@ -291,19 +304,29 @@ public final class GameState: ObservableObject {
               let latest = activeSessions.values.max(by: { $0.updatedAt < $1.updatedAt }) else {
             agyActivity = .idle
             live2dBridge.setAIChoreographyMode(.none)
+            live2dBridge.setHoloScreenMode(.hidden)
+            refreshBaselineExpression()
             return
         }
         agyActivity = latest.phase
         switch latest.phase {
         case .idle:
             live2dBridge.setAIChoreographyMode(.none)
+            live2dBridge.setHoloScreenMode(.hidden)
         case .thinking:
             live2dBridge.setAIChoreographyMode(.pondering)
+            live2dBridge.setHoloScreenMode(.deepAnalysis)
         case .editingCode:
             live2dBridge.setAIChoreographyMode(.codingSprint)
-        case .runningCommand, .researching:
+            live2dBridge.setHoloScreenMode(.hidden)
+        case .runningCommand:
             live2dBridge.setAIChoreographyMode(.scanning)
+            live2dBridge.setHoloScreenMode(.deepAnalysis)
+        case .researching:
+            live2dBridge.setAIChoreographyMode(.scanning)
+            live2dBridge.setHoloScreenMode(.fileInspector)
         }
+        refreshBaselineExpression()
     }
 
     public func setInputMode(_ mode: CompanionInputMode) {
@@ -352,6 +375,9 @@ public final class GameState: ObservableObject {
             triggerSpringImpulse(scaleX: 1.05, scaleY: 0.95)
             onSoundEvent?(.pop)
             say("25 分钟专注开启，本喵在桌角安静陪你推进", mood: .happy, duration: 3.4)
+            activeExpression = .playfulWink
+            live2dBridge.setContextExpression(.playfulWink)
+            live2dBridge.flashExpression(.playfulWink, duration: 2.8)
         }
     }
 
@@ -368,14 +394,68 @@ public final class GameState: ObservableObject {
         say(lines.randomElement()!, mood: .happy, duration: 3.4)
     }
 
-    // MARK: - Speech & Petting Interaction
+    // MARK: - Speech, Mood-to-Expression Mapping & Progressive Petting Interaction
+
+    public static func expression(for mood: HakimiMood) -> FacialExpression {
+        switch mood {
+        case .happy, .eating:
+            return .happySmile
+        case .proud:
+            return .starryAwe
+        case .blush:
+            return .shyBlush
+        case .typing, .gardening:
+            return .curiousFocus
+        case .sleeping, .hungry:
+            return .cozyPeace
+        case .hiss, .cpuOverheat, .squished, .dragged:
+            return .pout
+        case .idle:
+            return .neutral
+        }
+    }
+
+    public func refreshBaselineExpression(now: Date = Date(), calendar: Calendar = .current) {
+        if let lockUntil = moodOverrideUntil, now < lockUntil {
+            let lockedExpr = Self.expression(for: currentMood)
+            if activeExpression != lockedExpr {
+                activeExpression = lockedExpr
+            }
+            live2dBridge.setContextExpression(lockedExpr)
+            return
+        }
+
+        let target: FacialExpression
+        if agyActivity != .idle {
+            target = .curiousFocus
+        } else if typingCombo >= 36 {
+            target = .starryAwe
+        } else if typingCombo >= 10 {
+            target = .curiousFocus
+        } else {
+            target = .neutral
+        }
+
+        if activeExpression != target {
+            activeExpression = target
+        }
+        live2dBridge.setContextExpression(target)
+    }
 
     public func say(_ text: String, mood: HakimiMood? = nil, duration: TimeInterval = 3.5) {
+        let now = Date()
         speechBubble = text
-        speechExpiresAt = Date().addingTimeInterval(duration)
+        speechExpiresAt = now.addingTimeInterval(duration)
+        live2dBridge.notifySpeechStarted(duration: Float(duration))
         if let mood {
             currentMood = mood
-            moodOverrideUntil = Date().addingTimeInterval(duration)
+            moodOverrideUntil = now.addingTimeInterval(duration)
+            let expr = Self.expression(for: mood)
+            activeExpression = expr
+            live2dBridge.setContextExpression(expr)
+            if expr != .neutral {
+                live2dBridge.flashExpression(expr, duration: Float(min(duration, 4.2)))
+            }
         }
     }
 
@@ -383,22 +463,44 @@ public final class GameState: ObservableObject {
         live2dBridge.notifyPokeOrPet()
     }
 
+    public func recordKeyGlow(spot: CGPoint, kind: KeyZoneImpact.SpecialKind, at now: Date) {
+        if keyGlowPulses.count >= 10 {
+            keyGlowPulses.removeFirst(keyGlowPulses.count - 9)
+        }
+        keyGlowPulses.append(KeycapGlowPulse(spot: spot, kind: kind, createdAt: now))
+    }
+
     public func handlePetClickOrPoke() {
         let now = Date()
-        recentPokeTimestamps = recentPokeTimestamps.filter { now.timeIntervalSince($0) < 1.8 }
+        recentPokeTimestamps = recentPokeTimestamps.filter { now.timeIntervalSince($0) < 2.4 }
         recentPokeTimestamps.append(now)
 
         if recentPokeTimestamps.count >= 4 {
+            // 4+ rapid pokes -> Tsundere puffed-cheek pout!
             recentPokeTimestamps.removeAll()
             triggerSpringImpulse(scaleX: 0.96, scaleY: 1.05)
             onSoundEvent?(.hiss)
             say(DialogueBank.randomLine(for: .hiss), mood: .hiss, duration: 3.6)
+        } else if recentPokeTimestamps.count == 3 {
+            // 3rd pet -> Bashful rosy shy blush!
+            triggerSpringImpulse(scaleX: 1.02, scaleY: 0.98)
+            popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24))
+            onSoundEvent?(.purr)
+            say(DialogueBank.randomLine(for: .blush), mood: .blush, duration: 3.2)
         } else {
+            // 1st–2nd gentle pet -> Warm happy crescent laugh, playful wink, or starry-eyed pride!
             triggerSpringImpulse(scaleX: 1.04, scaleY: 0.96)
             popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24))
             onSoundEvent?(.purr)
-            let targetMood: HakimiMood = Bool.random() ? .happy : .proud
-            say(DialogueBank.randomLine(for: targetMood), mood: targetMood, duration: 3.0)
+            if recentPokeTimestamps.count == 2 {
+                say(DialogueBank.randomLine(for: .happy), mood: .happy, duration: 3.0)
+                activeExpression = .playfulWink
+                live2dBridge.setContextExpression(.playfulWink)
+                live2dBridge.flashExpression(.playfulWink, duration: 2.8)
+            } else {
+                let targetMood: HakimiMood = Bool.random() ? .happy : .proud
+                say(DialogueBank.randomLine(for: targetMood), mood: targetMood, duration: 3.0)
+            }
         }
     }
 }

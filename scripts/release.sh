@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP_NAME="GemimiPet"
-RAW_VERSION="${1:-$(tr -d '[:space:]' < VERSION 2>/dev/null || echo "1.0.0")}"
+RAW_VERSION="${1:-$(tr -d '[:space:]' < VERSION 2>/dev/null || echo "1.2.0")}"
 VERSION="${RAW_VERSION#v}"
-ARCH_SUFFIX="${UNIVERSAL:-0}"
+ARCH_SUFFIX="${UNIVERSAL:-1}"
 if [[ "${ARCH_SUFFIX}" == "1" ]]; then
     PLATFORM_TAG="macOS-universal"
 else
@@ -24,10 +24,10 @@ CHECKSUM_PATH="${DIST_DIR}/SHA256SUMS.txt"
 echo "🧪 Step 1/4: Running unit test suite..."
 swift test
 
-echo "📦 Step 2/4: Building ${APP_NAME}.app (v${VERSION})..."
+echo "📦 Step 2/4: Building ${APP_NAME}.app (v${VERSION}, ${PLATFORM_TAG})..."
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}"
-VERSION="${VERSION}" ./scripts/bundle_app.sh
+UNIVERSAL="${ARCH_SUFFIX}" VERSION="${VERSION}" ./scripts/bundle_app.sh
 
 # Optional Apple Notarization if NOTARY_PROFILE is configured
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then

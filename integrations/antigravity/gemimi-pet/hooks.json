@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "./hooks/notify_pet.sh session_start",
+        "command": "/bin/sh ./hooks/notify_pet.sh session_start",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "./hooks/notify_pet.sh pre_invocation",
+        "command": "/bin/sh ./hooks/notify_pet.sh pre_invocation",
         "timeout": 5
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./hooks/notify_pet.sh post_tool",
+            "command": "/bin/sh ./hooks/notify_pet.sh post_tool",
             "timeout": 5
           }
         ]
@@ -29,7 +29,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "./hooks/notify_pet.sh stop",
+        "command": "/bin/sh ./hooks/notify_pet.sh stop",
         "timeout": 5
       }
     ]

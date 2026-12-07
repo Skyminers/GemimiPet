@@ -34,10 +34,17 @@ final class RenderingAndResilienceTests: XCTestCase {
         }
     }
 
-    func testDialogueBankCoversEveryMoodNonEmpty() {
+    func testDialogueBankCoversEveryMoodNonEmptyAndHasNoLegacyFarmingTerms() {
+        let legacyTerms = ["花盆", "种子", "猫草", "小鱼干", "收成", "浇水", "施肥", "农场", "作物"]
         for mood in HakimiMood.allCases {
-            let line = DialogueBank.randomLine(for: mood)
-            XCTAssertFalse(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Mood \(mood) must have non-empty dialogue")
+            let lines = DialogueBank.lines(for: mood)
+            XCTAssertFalse(lines.isEmpty, "Mood \(mood) must have dialogue lines")
+            for line in lines {
+                XCTAssertFalse(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                for forbidden in legacyTerms {
+                    XCTAssertFalse(line.contains(forbidden), "Found legacy farming term '\(forbidden)' in line: \(line)")
+                }
+            }
         }
     }
 

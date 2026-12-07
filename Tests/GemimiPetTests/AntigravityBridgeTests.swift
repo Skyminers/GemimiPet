@@ -30,13 +30,26 @@ final class AntigravityBridgeTests: XCTestCase {
         bridge.start()
         XCTAssertTrue(FileManager.default.fileExists(atPath: bridge.listeningFlagURL.path))
 
-        // 1. PreInvocation -> pondering mode; PostToolUse (edit_file) -> codingSprint mode + cyan stardust
+        // 1. PreInvocation -> pondering + `.deepAnalysis` holographic screen!
         let preLine = #"{"hookEventName":"PreInvocation","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"]}"#
         try (preLine + "\n").write(to: bridge.eventsFileURL, atomically: false, encoding: .utf8)
         bridge.drainPendingEvents()
         XCTAssertEqual(state.agyActivity, .thinking(workspace: "KeyboardPet"))
         XCTAssertEqual(state.live2dBridge.currentAIMode, .pondering)
+        XCTAssertEqual(state.live2dBridge.currentHoloMode, .deepAnalysis)
 
+        // 1b. PostToolUse (`read_file`) -> `.researching("查阅 Main.swift")` + `.fileInspector` holographic screen!
+        let readLine = #"{"hookEventName":"PostToolUse","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"],"toolCall":{"name":"read_file","args":{"Path":"/Users/test/KeyboardPet/Sources/Main.swift"}}}\#n"#
+        if let handle = try? FileHandle(forWritingTo: bridge.eventsFileURL) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(readLine.utf8))
+            try? handle.close()
+        }
+        bridge.drainPendingEvents()
+        XCTAssertEqual(state.agyActivity, .researching(label: "查阅 Main.swift"))
+        XCTAssertEqual(state.live2dBridge.currentHoloMode, .fileInspector)
+
+        // 1c. PostToolUse (`edit_file`) -> codingSprint + folds holographic screen away (`.hidden`)
         let editLine = #"{"hookEventName":"PostToolUse","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"],"toolCall":{"name":"edit_file","args":{"Path":"/Users/test/KeyboardPet/Sources/GameState.swift"}}}\#n"#
         if let handle = try? FileHandle(forWritingTo: bridge.eventsFileURL) {
             _ = try? handle.seekToEnd()
@@ -49,6 +62,7 @@ final class AntigravityBridgeTests: XCTestCase {
         }
         XCTAssertEqual(state.agyActivity, .editingCode(fileName: "GameState.swift"))
         XCTAssertEqual(state.live2dBridge.currentAIMode, .codingSprint)
+        XCTAssertEqual(state.live2dBridge.currentHoloMode, .hidden)
         XCTAssertTrue(state.starlightParticles.contains { $0.colorIndex == 3 })
 
         // 2. PostToolUse with command error -> `.scanning` mode + `.agyAlert` + `.cpuOverheat`
@@ -187,5 +201,75 @@ final class AntigravityBridgeTests: XCTestCase {
             brain.fireAICadenceStep()
         }
         XCTAssertLessThanOrEqual(state.starlightParticles.count, 31)
+    }
+
+    func testShellHookExecutionWithMinimalPathAndIsolatedHome() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gemimi_fake_home_\(UUID().uuidString)", isDirectory: true)
+        let supportDir = fakeHome.appendingPathComponent("Library/Application Support/GemimiPet", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let saveURL = fakeHome.appendingPathComponent("save.json")
+        let state = GameState(saveFileURL: saveURL, loadExisting: false)
+        let brain = GardenerBrain(state: state)
+        let bridge = AntigravityBridgeService(state: state, brain: brain, baseDirectoryURL: supportDir)
+        defer {
+            bridge.stop()
+            brain.stop()
+        }
+
+        state.setInputMode(.both)
+        bridge.start()
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let pluginDir = repoRoot.appendingPathComponent("integrations/antigravity/gemimi-pet", isDirectory: true)
+        let scriptPath = pluginDir.appendingPathComponent("hooks/notify_pet.sh").path
+        XCTAssertTrue(FileManager.default.fileExists(atPath: scriptPath))
+        let pluginJSONText = try String(contentsOf: pluginDir.appendingPathComponent("plugin.json"), encoding: .utf8)
+        XCTAssertTrue(pluginJSONText.contains("\"version\": \"\(AntigravityBridgeService.currentPluginVersion)\""))
+
+        // Execute via `/bin/sh ./hooks/notify_pet.sh` with a stripped custom PATH to prove cross-Mac resilience!
+        func runHook(mode: String, jsonInput: String) throws -> String {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+            proc.arguments = ["./hooks/notify_pet.sh", mode]
+            proc.currentDirectoryURL = pluginDir
+            proc.environment = [
+                "HOME": fakeHome.path,
+                "PATH": "/opt/empty" // notify_pet.sh injects `/usr/bin:/bin` itself!
+            ]
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            proc.standardInput = inPipe
+            proc.standardOutput = outPipe
+            try proc.run()
+            inPipe.fileHandleForWriting.write(Data(jsonInput.utf8))
+            try inPipe.fileHandleForWriting.close()
+            proc.waitUntilExit()
+            XCTAssertEqual(proc.terminationStatus, 0)
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+
+        let postOut = try runHook(
+            mode: "post_tool",
+            jsonInput: "{\n  \"hookEventName\": \"PostToolUse\",\n  \"conversationId\": \"c99\",\n  \"toolCall\": {\"name\": \"read_file\", \"args\": {\"Path\": \"/tmp/App.swift\"}}\n}"
+        )
+        XCTAssertEqual(postOut, "{}")
+        bridge.drainPendingEvents()
+        XCTAssertEqual(state.agyActivity, .researching(label: "查阅 App.swift"))
+        XCTAssertEqual(state.live2dBridge.currentHoloMode, .fileInspector)
+
+        let stopOut = try runHook(
+            mode: "stop",
+            jsonInput: "{\"hookEventName\":\"Stop\",\"conversationId\":\"c99\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}"
+        )
+        XCTAssertEqual(stopOut, #"{"decision":"stop"}"#)
+        bridge.drainPendingEvents()
+        XCTAssertEqual(state.agyActivity, .idle)
     }
 }

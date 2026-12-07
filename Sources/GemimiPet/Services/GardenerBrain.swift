@@ -32,6 +32,7 @@ private enum AICatBeat {
     case cozySquint(duration: Float, ear: EarFlutterSide?, delayAfter: Double)
     case earFlutter(side: EarFlutterSide, delayAfter: Double)
     case poutFlash(duration: Float, delayAfter: Double)
+    case expression(FacialExpression, duration: Float, delayAfter: Double)
     case mumble(candidates: [String], delayAfter: Double)
 }
 
@@ -98,21 +99,28 @@ public final class GardenerBrain {
         let tapIntensity: Float = (impact.kind == .enterKey) ? 1.18 : (impact.kind == .spacebar ? 1.06 : 0.92)
         state.live2dBridge.notifyKeyTap(hand: hand, intensity: tapIntensity)
 
-        // 2. Combo & Daily Pulse tracking
+        // 2. Combo & Daily Pulse tracking + Contextual Flow Expressions
         if let prev = state.lastKeystrokeAt, now.timeIntervalSince(prev) <= 3.0 {
             state.typingCombo += 1
         } else {
             state.typingCombo = 1
         }
         state.lastKeystrokeAt = now
+        state.idleGapSeconds = 0
         state.rolloverDailyPulseIfNeeded(now: now)
         state.save.dailyPulse.keystrokes += 1
         state.save.totalKeystrokes += 1
 
-        // 3. Keycap glow & gentle upward-floating stardust motes!
-        state.lastKeyGlowPoint = impact.keySpot
-        state.lastKeyGlowKind = impact.kind
-        state.lastKeyGlowAt = now
+        if state.typingCombo == 25 || (state.typingCombo >= 50 && state.typingCombo % 40 == 10) {
+            state.live2dBridge.flashExpression(.starryAwe, duration: 2.2)
+            state.live2dBridge.triggerEarFlutter(.both)
+        } else if impact.kind == .enterKey && state.typingCombo >= 14 {
+            state.live2dBridge.flashExpression(.happySmile, duration: 1.5)
+        }
+        state.refreshBaselineExpression(now: now)
+
+        // 3. Exact per-keycap glow & zero-offset stardust rising directly from the illuminated keycap!
+        state.recordKeyGlow(spot: impact.keySpot, kind: impact.kind, at: now)
 
         if state.starlightParticles.count > 28 {
             state.starlightParticles.removeFirst(state.starlightParticles.count - 28)
@@ -123,11 +131,11 @@ public final class GardenerBrain {
             for i in 0..<3 {
                 state.starlightParticles.append(
                     StarlightArcParticle(
-                        startX: impact.keySpot.x + CGFloat(i - 1) * 0.024,
-                        startY: impact.keySpot.y - 0.01,
-                        driftX: CGFloat(i - 1) * 0.032,
-                        riseY: 0.13 + CGFloat(i) * 0.025,
-                        scale: 1.15 + CGFloat(i) * 0.12,
+                        startX: impact.keySpot.x,
+                        startY: impact.keySpot.y - 0.006,
+                        driftX: CGFloat(i - 1) * 0.022,
+                        riseY: 0.12 + CGFloat(i) * 0.022,
+                        scale: 1.12 + CGFloat(i) * 0.10,
                         colorIndex: (i == 1) ? 2 : i,
                         createdAt: now
                     )
@@ -136,11 +144,11 @@ public final class GardenerBrain {
         case .spacebar:
             state.starlightParticles.append(
                 StarlightArcParticle(
-                    startX: impact.keySpot.x + CGFloat.random(in: -0.035...0.035),
-                    startY: impact.keySpot.y - 0.01,
-                    driftX: CGFloat.random(in: -0.025...0.025),
-                    riseY: 0.14,
-                    scale: 1.28,
+                    startX: impact.keySpot.x,
+                    startY: impact.keySpot.y - 0.006,
+                    driftX: CGFloat.random(in: -0.008...0.008),
+                    riseY: 0.13,
+                    scale: 1.22,
                     colorIndex: 2,
                     createdAt: now
                 )
@@ -148,11 +156,11 @@ public final class GardenerBrain {
         case .normal:
             state.starlightParticles.append(
                 StarlightArcParticle(
-                    startX: impact.keySpot.x + CGFloat.random(in: -0.012...0.012),
-                    startY: impact.keySpot.y - 0.01,
-                    driftX: CGFloat.random(in: -0.022...0.022),
-                    riseY: CGFloat.random(in: 0.09...0.14),
-                    scale: CGFloat.random(in: 0.85...1.12),
+                    startX: impact.keySpot.x,
+                    startY: impact.keySpot.y - 0.006,
+                    driftX: CGFloat.random(in: -0.006...0.006),
+                    riseY: CGFloat.random(in: 0.095...0.13),
+                    scale: CGFloat.random(in: 0.88...1.08),
                     colorIndex: state.save.totalKeystrokes % 3,
                     createdAt: now
                 )
@@ -277,7 +285,11 @@ public final class GardenerBrain {
         case let .poutFlash(duration, delayAfter):
             state.tapHand = .none
             state.live2dBridge.releaseTapHand()
-            state.live2dBridge.flashMicroExpression(.pout, duration: duration)
+            state.live2dBridge.flashExpression(.pout, duration: duration)
+            return delayAfter
+
+        case let .expression(expr, duration, delayAfter):
+            state.live2dBridge.flashExpression(expr, duration: duration)
             return delayAfter
 
         case let .mumble(candidates, delayAfter):
@@ -376,22 +388,25 @@ public final class GardenerBrain {
             beats.append(.pose(look: SIMD2<Float>(0.0, 0.18), headTilt: 0.0, tailSpeed: 0.90, releaseHands: true, delayAfter: Double.random(in: 1.15...1.65)))
 
         case .inspirationFlurry:
-            // Smooth flowing phrase (~5.5 keys/sec, never twitchy!) ending with Enter & a relaxed pause
-            beats.append(.earFlutter(side: .both, delayAfter: 0.26))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.54), headTilt: Float.random(in: -0.016...0.016), tailSpeed: 1.18, releaseHands: false, delayAfter: 0.18))
+            // Smooth flowing phrase (~5.5 keys/sec, never twitchy!) with sparkling starry-eyed inspiration!
+            beats.append(.expression(.starryAwe, duration: 2.3, delayAfter: 0.02))
+            beats.append(.earFlutter(side: .both, delayAfter: 0.24))
+            beats.append(.pose(look: SIMD2<Float>(0.08, 0.50), headTilt: Float.random(in: -0.016...0.016), tailSpeed: 1.18, releaseHands: false, delayAfter: 0.18))
             beats.append(.mumble(candidates: ["思路顺起来啦，慢慢写好它~", "这段结构看着真舒服喵~"], delayAfter: 0.04))
             let count = Int.random(in: 5...7)
             for _ in 0..<count {
                 beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.94, delayAfter: Double.random(in: 0.155...0.215)))
             }
-            beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.18, delayAfter: 0.36))
+            beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.18, delayAfter: 0.20))
+            beats.append(.expression(.happySmile, duration: 1.35, delayAfter: 0.16))
             beats.append(.nod(intensity: 0.55, delayAfter: 0.30))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.16), headTilt: 0.0, tailSpeed: 0.90, releaseHands: true, delayAfter: Double.random(in: 1.20...1.70)))
+            beats.append(.pose(look: SIMD2<Float>(0.12, 0.24), headTilt: 0.0, tailSpeed: 0.90, releaseHands: true, delayAfter: Double.random(in: 1.20...1.70)))
 
         case .hesitantPeckAndFix:
-            // Calm hesitant 2 pecks -> readable 0.95s cute pout -> 3 measured Backspace taps -> smooth rewrite
+            // Focused hesitant 2 pecks -> cute pout -> 3 measured Backspace taps -> rewrite -> satisfied smile!
             let peckHand: TapHand = Bool.random() ? .right : .left
-            beats.append(.pose(look: SIMD2<Float>(-0.22, 0.32), headTilt: 0.042, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.52))
+            beats.append(.expression(.curiousFocus, duration: 1.5, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(-0.18, 0.34), headTilt: 0.042, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.50))
             beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.46))
             beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.62))
             beats.append(.poutFlash(duration: 0.98, delayAfter: 0.38))
@@ -400,65 +415,72 @@ public final class GardenerBrain {
             for _ in 0..<3 {
                 beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: backspaceSpot, intensity: 0.92, delayAfter: 0.21))
             }
-            beats.append(.pose(look: SIMD2<Float>(0.08, 0.46), headTilt: -0.018, tailSpeed: 1.0, releaseHands: false, delayAfter: 0.38))
+            beats.append(.pose(look: SIMD2<Float>(0.12, 0.46), headTilt: -0.018, tailSpeed: 1.0, releaseHands: false, delayAfter: 0.38))
             for _ in 0..<3 {
                 beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: Double.random(in: 0.19...0.25)))
             }
-            beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.04, delayAfter: 0.34))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.20), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.15))
+            beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.04, delayAfter: 0.20))
+            beats.append(.expression(.happySmile, duration: 1.2, delayAfter: 0.14))
+            beats.append(.pose(look: SIMD2<Float>(0.10, 0.24), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.15))
 
         case .curiousTiltPonder:
-            // Pure calm contemplation: paws resting quietly, slow left tilt (2s), slow right tilt (2s), soft nod
+            // Pure calm contemplation with focused curious `'o'` expression: slow left tilt, slow right tilt, soft nod
             let dir: Float = Bool.random() ? 1.0 : -1.0
-            beats.append(.pose(look: SIMD2<Float>(-0.58 * dir, -0.34), headTilt: 0.052 * dir, tailSpeed: 0.68, releaseHands: true, delayAfter: Double.random(in: 1.75...2.35)))
+            beats.append(.expression(.curiousFocus, duration: 4.2, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(0.16 - 0.50 * dir, -0.22), headTilt: 0.052 * dir, tailSpeed: 0.68, releaseHands: true, delayAfter: Double.random(in: 1.75...2.35)))
             beats.append(.earFlutter(side: dir > 0 ? .left : .right, delayAfter: 0.35))
             beats.append(.mumble(candidates: ["唔…让我安静捋一捋逻辑~", "慢慢想清楚再落爪喵~"], delayAfter: 0.04))
-            beats.append(.pose(look: SIMD2<Float>(0.52 * dir, -0.24), headTilt: -0.048 * dir, tailSpeed: 0.72, releaseHands: true, delayAfter: Double.random(in: 1.70...2.25)))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.25), headTilt: 0.0, tailSpeed: 0.92, releaseHands: true, delayAfter: 0.45))
+            beats.append(.pose(look: SIMD2<Float>(0.16 + 0.48 * dir, -0.16), headTilt: -0.048 * dir, tailSpeed: 0.72, releaseHands: true, delayAfter: Double.random(in: 1.70...2.25)))
+            beats.append(.pose(look: SIMD2<Float>(0.16, 0.30), headTilt: 0.0, tailSpeed: 0.92, releaseHands: true, delayAfter: 0.45))
             beats.append(.nod(intensity: 0.55, delayAfter: 0.65))
 
         case .screenScanAndDoubleNod:
-            // Unhurried reading across two lines (~1.1s per sweep) + two soft gentle nods
-            beats.append(.pose(look: SIMD2<Float>(-0.66, 0.08), headTilt: -0.022, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.85))
-            beats.append(.pose(look: SIMD2<Float>(0.64, 0.08), headTilt: 0.020, tailSpeed: 0.80, releaseHands: true, delayAfter: 1.05))
-            beats.append(.pose(look: SIMD2<Float>(-0.62, 0.24), headTilt: -0.018, tailSpeed: 0.84, releaseHands: true, delayAfter: 0.85))
-            beats.append(.pose(look: SIMD2<Float>(0.60, 0.24), headTilt: 0.022, tailSpeed: 0.86, releaseHands: true, delayAfter: 0.95))
+            // Focused reading across two lines on the 3D holographic screen -> happy double-nod approval!
+            beats.append(.expression(.curiousFocus, duration: 3.7, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(-0.36, 0.28), headTilt: -0.022, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.85))
+            beats.append(.pose(look: SIMD2<Float>(0.68, 0.28), headTilt: 0.020, tailSpeed: 0.80, releaseHands: true, delayAfter: 1.05))
+            beats.append(.pose(look: SIMD2<Float>(-0.34, 0.38), headTilt: -0.018, tailSpeed: 0.84, releaseHands: true, delayAfter: 0.85))
+            beats.append(.pose(look: SIMD2<Float>(0.66, 0.38), headTilt: 0.022, tailSpeed: 0.86, releaseHands: true, delayAfter: 0.95))
+            beats.append(.expression(.happySmile, duration: 1.5, delayAfter: 0.02))
             beats.append(.nod(intensity: 0.52, delayAfter: 0.36))
             beats.append(.nod(intensity: 0.45, delayAfter: 0.45))
             beats.append(.mumble(candidates: ["嗯嗯，这几行看着很稳妥~", "核对好啦，继续往下走~"], delayAfter: 0.04))
             beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.86, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.86, delayAfter: 0.34))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.16), headTilt: 0.0, tailSpeed: 0.85, releaseHands: true, delayAfter: 0.95))
+            beats.append(.pose(look: SIMD2<Float>(0.16, 0.26), headTilt: 0.0, tailSpeed: 0.85, releaseHands: true, delayAfter: 0.95))
 
         case .catStretchAndEarWiggle:
-            // Glances fondly at her steaming latte mug -> blissful 1.05s slow closed-eye squint -> soft ear wiggle
-            beats.append(.pose(look: SIMD2<Float>(0.68, 0.34), headTilt: 0.044, tailSpeed: 0.58, releaseHands: true, delayAfter: 0.85))
-            beats.append(.cozySquint(duration: 1.05, ear: .left, delayAfter: 0.65))
+            // Glances fondly at her steaming latte mug -> blissful crescent smile -> soft ear wiggle
+            beats.append(.pose(look: SIMD2<Float>(0.70, 0.36), headTilt: 0.044, tailSpeed: 0.58, releaseHands: true, delayAfter: 0.45))
+            beats.append(.expression(.happySmile, duration: 2.2, delayAfter: 0.40))
+            beats.append(.earFlutter(side: .left, delayAfter: 0.55))
             beats.append(.earFlutter(side: .right, delayAfter: 0.65))
             beats.append(.mumble(candidates: ["热拿铁香香的，状态正好喵~", "深呼吸一下，继续稳稳推进~"], delayAfter: 0.04))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.22), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.05))
+            beats.append(.pose(look: SIMD2<Float>(0.16, 0.28), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.05))
 
         case .suddenAlertPerk:
-            // Calm attentive focus straight ahead (1.4s) -> soft shortcut chord -> rest
-            beats.append(.pose(look: SIMD2<Float>(0.0, -0.04), headTilt: 0.0, tailSpeed: 0.95, releaseHands: true, delayAfter: 0.25))
+            // Starry-eyed "Aha!" discovery -> soft shortcut chord -> rest
+            beats.append(.expression(.starryAwe, duration: 1.65, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(0.16, 0.18), headTilt: 0.0, tailSpeed: 0.95, releaseHands: true, delayAfter: 0.25))
             beats.append(.earFlutter(side: .both, delayAfter: 1.35))
             beats.append(.nod(intensity: 0.48, delayAfter: 0.35))
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.26))
             beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.02, delayAfter: 0.34))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.18), headTilt: 0.0, tailSpeed: 0.86, releaseHands: true, delayAfter: 1.10))
+            beats.append(.pose(look: SIMD2<Float>(0.16, 0.26), headTilt: 0.0, tailSpeed: 0.86, releaseHands: true, delayAfter: 1.10))
 
         case .groovySpaceRhythm:
-            // Lo-fi slow sway rhythm: unhurried side-to-side groove with warm Spacebar/Enter accents
-            beats.append(.pose(look: SIMD2<Float>(-0.24, 0.42), headTilt: 0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
+            // Lo-fi happy sway rhythm: joyful crescent smile while tapping warm Spacebar/Enter accents!
+            beats.append(.expression(.happySmile, duration: 2.4, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(-0.18, 0.42), headTilt: 0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.23))
             beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.05, delayAfter: 0.62))
-            beats.append(.pose(look: SIMD2<Float>(0.24, 0.42), headTilt: -0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
+            beats.append(.pose(look: SIMD2<Float>(0.32, 0.42), headTilt: -0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
             beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.23))
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.12, delayAfter: 0.36))
-            beats.append(.pose(look: SIMD2<Float>(0.0, 0.18), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.25))
+            beats.append(.pose(look: SIMD2<Float>(0.12, 0.24), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.25))
         }
 
         return beats
@@ -506,19 +528,18 @@ public final class GardenerBrain {
         state.tapHandReleaseAt = now.addingTimeInterval(0.32)
         state.live2dBridge.notifyKeyTap(hand: hand, intensity: intensity)
 
-        state.lastKeyGlowPoint = spot
-        state.lastKeyGlowKind = kind
-        state.lastKeyGlowAt = now
+        // Both keycap highlight AND rising stardust lock 1:1 to `spot`!
+        state.recordKeyGlow(spot: spot, kind: kind, at: now)
 
         let particleBurst = (kind == .enterKey) ? 3 : 1
         for i in 0..<particleBurst where state.starlightParticles.count <= 28 {
             state.starlightParticles.append(
                 StarlightArcParticle(
-                    startX: spot.x + CGFloat(i - 1) * (particleBurst > 1 ? 0.022 : 0),
-                    startY: spot.y - 0.01,
-                    driftX: CGFloat(i - 1) * 0.028 + CGFloat.random(in: -0.015...0.015),
-                    riseY: 0.11 + CGFloat(i) * 0.025,
-                    scale: (kind == .enterKey ? 1.22 : CGFloat(intensity) * 0.96),
+                    startX: spot.x,
+                    startY: spot.y - 0.006,
+                    driftX: particleBurst > 1 ? CGFloat(i - 1) * 0.022 : CGFloat.random(in: -0.006...0.006),
+                    riseY: 0.105 + CGFloat(i) * 0.022,
+                    scale: (kind == .enterKey ? 1.20 : CGFloat(intensity) * 0.96),
                     colorIndex: 3, // Antigravity Aurora Cyan stardust!
                     createdAt: now
                 )
@@ -553,6 +574,7 @@ public final class GardenerBrain {
 
         let now = Date()
         state.triggerSpringImpulse(scaleX: 1.07, scaleY: 0.93)
+        state.live2dBridge.flashExpression(.starryAwe, duration: 3.6)
 
         let spot = KeyZoneImpact.spacebarCenter
         for i in 0..<3 where state.starlightParticles.count <= 28 {
@@ -584,6 +606,9 @@ public final class GardenerBrain {
 
         if !state.starlightParticles.isEmpty {
             state.starlightParticles.removeAll { now.timeIntervalSince($0.createdAt) > $0.duration }
+        }
+        if !state.keyGlowPulses.isEmpty {
+            state.keyGlowPulses.removeAll { now.timeIntervalSince($0.createdAt) > $0.maxAge }
         }
         if !state.popups.isEmpty {
             state.popups.removeAll { now.timeIntervalSince($0.createdAt) > 1.25 }
@@ -617,12 +642,11 @@ public final class GardenerBrain {
                 let threshold = Double(state.save.restInterval.rawValue * 60)
                 if state.continuousActiveSeconds >= threshold {
                     state.continuousActiveSeconds = 0
-                    state.live2dBridge.triggerCozySquintBlink(duration: 0.68)
                     state.live2dBridge.triggerEarFlutter(.both)
                     state.onSoundEvent?(.agyComplete)
                     state.say(
                         "已经连续专注 \(state.save.restInterval.rawValue) 分钟啦，喝口水望望远处歇歇眼睛吧",
-                        mood: .happy,
+                        mood: .sleeping,
                         duration: 5.5
                     )
                 }
@@ -645,11 +669,12 @@ public final class GardenerBrain {
             state.persistSave()
         }
 
-        // 4. Default Happy Companion Mood
+        // 4. Default Happy Companion Mood & Dynamic Contextual Facial Expression
         let moodLocked = (state.moodOverrideUntil != nil && now < state.moodOverrideUntil!)
         if !moodLocked && state.currentMood != .happy {
             state.currentMood = .happy
         }
+        state.refreshBaselineExpression(now: now)
 
         autoSaveAccumulator += dt
         if autoSaveAccumulator >= 30.0 {
