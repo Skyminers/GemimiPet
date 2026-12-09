@@ -20,7 +20,7 @@ public enum FacialExpression: String, CaseIterable, Equatable {
     case cozyPeace    // Serene peaceful closed-eye cat smile `◡ ω ◡` (`hakimi_blink`)
     case happySmile   // Joyful crescent `^ ◡ ^` cat-fang laugh (`hakimi_happy`)
     case playfulWink  // Cheerful wink + tiny pink tongue blep `> ڡ ◕` (`hakimi_wink`)
-    case starryAwe    // Sparkling 4-point starry eyes `✦ ω ✦` (`hakimi_starry`)
+    case starryAwe    // Bright gleaming heterochromia eyes + joyful cat-fang grin (`hakimi_starry`)
     case curiousFocus // Keenly focused code-reading gaze + tiny `'o'` mouth (`hakimi_focus`)
     case shyBlush     // Bashful rosy cheeks + wavy `~` mouth (`hakimi_shy`)
     case pout         // Tsundere puffed-cheek chin-rest pout (`hakimi_pout`)

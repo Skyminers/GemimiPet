@@ -37,9 +37,54 @@ private struct SpeechCloudShape: Shape {
     }
 }
 
+/// Subtle fixed-point vertical float transition anchored strictly at Hakimi's head (no long screen-spanning travel).
+private struct MicroVerticalFloatModifier: ViewModifier {
+    let yOffset: CGFloat
+    let opacity: Double
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: yOffset)
+            .scaleEffect(scale, anchor: .bottom)
+            .opacity(opacity)
+    }
+}
+
+private extension AnyTransition {
+    static func microHeadFloat(
+        enterY: CGFloat = 9,
+        exitY: CGFloat = -5,
+        enterScale: CGFloat = 0.97
+    ) -> AnyTransition {
+        .asymmetric(
+            insertion: .modifier(
+                active: MicroVerticalFloatModifier(yOffset: enterY, opacity: 0.0, scale: enterScale),
+                identity: MicroVerticalFloatModifier(yOffset: 0, opacity: 1.0, scale: 1.0)
+            ),
+            removal: .modifier(
+                active: MicroVerticalFloatModifier(yOffset: exitY, opacity: 0.0, scale: 0.99),
+                identity: MicroVerticalFloatModifier(yOffset: 0, opacity: 1.0, scale: 1.0)
+            )
+        )
+    }
+}
+
 /// Alcove-inspired 3-bar fluid light waveform for active Antigravity sessions.
 private struct FluidPulseBarsView: View {
     let isHighTempo: Bool
+    let tintPair: [Color]
+
+    init(
+        isHighTempo: Bool,
+        tintPair: [Color] = [
+            Color(red: 0.99, green: 0.90, blue: 0.68),
+            Color(red: 0.78, green: 0.68, blue: 1.00)
+        ]
+    ) {
+        self.isHighTempo = isHighTempo
+        self.tintPair = tintPair
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
@@ -51,10 +96,7 @@ private struct FluidPulseBarsView: View {
                     Capsule(style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [
-                                    Color(red: 0.99, green: 0.90, blue: 0.68),
-                                    Color(red: 0.78, green: 0.68, blue: 1.00)
-                                ],
+                                colors: tintPair,
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -79,8 +121,8 @@ public struct TypingSpritePetView: View {
 
     @State private var isHovering = false
 
-    public static let widgetWidth: CGFloat = 248
-    public static let widgetHeight: CGFloat = 296
+    public static let widgetWidth: CGFloat = 264
+    public static let widgetHeight: CGFloat = 318
     private static let spriteDisplaySize: CGFloat = 222
 
     private let inkColor = Color(red: 0.22, green: 0.18, blue: 0.31)
@@ -124,14 +166,18 @@ public struct TypingSpritePetView: View {
     public var body: some View {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .topLeading) {
-                // 1. Direct-bridged Metal Live2D Renderer (decoupled 7-expression facial rig + 3D hologram + latte steam!)
+                // 1. Direct-bridged Metal Live2D Renderer (decoupled 8-expression facial rig + 3D hologram + latte steam!)
                 Live2DPetMetalView(
                     idleOrMoodPose: baseMoodPose,
                     facialExpression: state.activeExpression,
                     bridge: state.live2dBridge
                 )
                 .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
-                .shadow(color: Color(red: 0.16, green: 0.10, blue: 0.30).opacity(0.22), radius: 10, y: 5)
+                .shadow(
+                    color: wellnessHaloColor,
+                    radius: state.activeWellnessAlert != nil ? 16 : 10,
+                    y: state.activeWellnessAlert != nil ? 0 : 5
+                )
                 .allowsHitTesting(false)
 
                 // 2. Keycap Glow + Gentle Upward Stardust Layer
@@ -139,7 +185,7 @@ public struct TypingSpritePetView: View {
                     .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
                     .allowsHitTesting(false)
 
-                // 3. Interactive Hit Surface (Mug Sip + Keyboard Tap + Head Pet + Drag)
+                // 3. Interactive Hit Surface (Mug Sip + Keyboard Tap + Head Pet + Drag; Drop is handled by AppKit IslandDragDestinationView)
                 Color.clear
                     .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
                     .contentShape(Rectangle())
@@ -181,8 +227,29 @@ public struct TypingSpritePetView: View {
                         }
                     }
                 }
-                Button(state.isFocusTimerRunning() ? "结束当前专注计时" : "开启 25 分钟专注") {
-                    state.toggleFocusTimer()
+                if state.isFocusTimerRunning() {
+                    Button("结束当前专注计时") {
+                        state.toggleFocusTimer()
+                    }
+                } else {
+                    Menu("开启番茄专注（\(state.save.focusDuration.label)）") {
+                        ForEach(FocusDurationOption.allCases) { option in
+                            Button {
+                                state.startFocusTimer(option: option)
+                            } label: {
+                                Text(state.save.focusDuration == option ? "✓ \(option.rawValue) 分钟" : "\(option.rawValue) 分钟")
+                            }
+                        }
+                    }
+                }
+                Menu("透明度（当前：\(state.save.widgetOpacityPercent)%）") {
+                    ForEach([100, 85, 70, 50, 35], id: \.self) { pct in
+                        Button {
+                            state.setWidgetOpacityPercent(pct)
+                        } label: {
+                            Text(state.save.widgetOpacityPercent == pct ? "✓ \(pct)%" : "\(pct)%")
+                        }
+                    }
                 }
                 Button("打开控制面板...") {
                     onOpenPopover()
@@ -252,25 +319,114 @@ public struct TypingSpritePetView: View {
                 .padding(.bottom, 2)
             }
 
-            // 5. Frosted Porcelain Speech Cloud (Soft optical rim + pointer tail)
-            if let bubble = state.speechBubble {
-                porcelainSpeechCloud(text: bubble)
-                    .offset(y: -Self.spriteDisplaySize + 6 - (shouldShowKeyboardPermPill ? 18 : 0))
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.92, anchor: .bottom).combined(with: .opacity),
-                        removal: .opacity
-                    ))
-                    .allowsHitTesting(false)
-            } else if state.agyActivity != .idle, let info = antigravityDescriptor {
-                // 6. Optical Velvet-Glass Antigravity Live Capsule (Shown cleanly above her when no speech cloud overlaps!)
-                opticalAntigravityCapsule(workspace: info.workspace, status: info.status, isHighTempo: info.isHighTempo)
-                    .offset(y: -Self.spriteDisplaySize + 10 - (shouldShowKeyboardPermPill ? 18 : 0))
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.90, anchor: .bottom).combined(with: .opacity),
-                        removal: .scale(scale: 0.94, anchor: .bottom).combined(with: .opacity)
-                    ))
-                    .allowsHitTesting(false)
+            // 4b. Persistent Visible Pomodoro Countdown Pill (always clear on desktop while focusing!)
+            if state.focusEndAt != nil && !shouldShowKeyboardPermPill {
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    if let rem = state.remainingFocusSeconds(at: context.date) {
+                        let progress = state.focusProgressFraction(at: context.date)
+                        let finalMinute = rem <= 60
+                        HStack(spacing: 5.5) {
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.white.opacity(0.24), lineWidth: 2.0)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(progress))
+                                    .stroke(
+                                        finalMinute ? Color(red: 1.0, green: 0.72, blue: 0.32) : Color(red: 1.0, green: 0.56, blue: 0.50),
+                                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                            }
+                            .frame(width: 11, height: 11)
+
+                            Text(String(format: "专注 %02d:%02d", rem / 60, rem % 60))
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.96))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: finalMinute
+                                            ? [Color(red: 0.86, green: 0.34, blue: 0.24).opacity(0.92), Color(red: 0.64, green: 0.22, blue: 0.28).opacity(0.92)]
+                                            : [Color(red: 0.30, green: 0.22, blue: 0.54).opacity(0.88), Color(red: 0.20, green: 0.16, blue: 0.38).opacity(0.90)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.7))
+                        )
+                        .shadow(color: (finalMinute ? Color.orange : accent).opacity(0.32), radius: 7, y: 2)
+                        .padding(.bottom, 2)
+                        .onTapGesture {
+                            onOpenPopover()
+                        }
+                    }
+                }
             }
+
+            // 5. Head-Anchored Floating Slot (Wellness Alert / Stardust Drop / Drop Halo / Speech Cloud / AI Telemetry Card)
+            //    Outer `.padding(.bottom, ...)` anchors the slot right above Hakimi's head so every transition travels
+            //    only a crisp ~6–9pt micro-float right at her head (never flying up from the bottom of the widget!).
+            ZStack(alignment: .bottom) {
+                if let alert = state.activeWellnessAlert {
+                    wellnessReminderBanner(alert: alert)
+                        .zIndex(25)
+                        .transition(.microHeadFloat(enterY: 8, exitY: -5, enterScale: 0.94))
+                } else if let offer = state.pendingDropOffer {
+                    stardustDropActionBar(offer: offer)
+                        .zIndex(20)
+                        .transition(.microHeadFloat(enterY: 8, exitY: -5, enterScale: 0.94))
+                } else if state.isDropTargeted {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("松手投喂给哈基米")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.45, green: 0.36, blue: 0.88).opacity(0.92),
+                                        Color(red: 0.24, green: 0.68, blue: 0.88).opacity(0.92)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 0.8))
+                    )
+                    .shadow(color: accent.opacity(0.32), radius: 9, y: 3)
+                    .padding(.bottom, 4)
+                    .transition(.microHeadFloat(enterY: 6, exitY: -4, enterScale: 0.95))
+                    .allowsHitTesting(false)
+                } else if let bubble = state.speechBubble {
+                    porcelainSpeechCloud(text: bubble)
+                        .padding(.bottom, 2)
+                        .transition(.microHeadFloat(enterY: 7, exitY: -4, enterScale: 0.95))
+                        .allowsHitTesting(false)
+                } else if state.agyActivity != .idle, let session = state.displayedSession {
+                    // 6. Optical Velvet-Glass Antigravity Live Telemetry Card (Work Goal + Subagents + Calm Multi-Workspace Carousel)
+                    let ordered = state.orderedActiveSessions
+                    let idx = ordered.isEmpty ? 0 : (state.sessionCarouselIndex % ordered.count)
+                    opticalAntigravityTelemetryCard(
+                        session: session,
+                        totalSessions: ordered.count,
+                        currentIndex: idx
+                    )
+                    .padding(.bottom, 8)
+                    .zIndex(15)
+                    .transition(.microHeadFloat(enterY: 9, exitY: -5, enterScale: 0.97))
+                }
+            }
+            .padding(.bottom, Self.spriteDisplaySize - 12 + (shouldShowKeyboardPermPill ? 20 : 0))
 
             // 7. Sleek Optical Hover Micro-Bar
             if isHovering && !state.save.clickThroughLocked {
@@ -328,11 +484,17 @@ public struct TypingSpritePetView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.80), value: state.speechBubble)
-        .animation(.spring(response: 0.36, dampingFraction: 0.80), value: state.agyActivity)
+        .animation(.easeOut(duration: 0.24), value: state.speechBubble)
+        .animation(.easeOut(duration: 0.26), value: state.pendingDropOffer)
+        .animation(.easeOut(duration: 0.26), value: state.activeWellnessAlert)
+        .animation(.easeOut(duration: 0.26), value: state.agyActivity)
+        .animation(.easeInOut(duration: 0.42), value: state.sessionCarouselIndex)
+        .animation(.easeInOut(duration: 0.42), value: state.subagentTickerIndex)
         .frame(width: Self.widgetWidth, height: Self.widgetHeight, alignment: .bottom)
-        .opacity(state.save.clickThroughLocked ? 0.58 : 1.0)
+        .opacity(state.effectiveWidgetOpacity)
+        .animation(.easeOut(duration: 0.14), value: state.save.widgetOpacityPercent)
         .onHover { hovering in
+            state.isCarouselHoverPaused = hovering
             withAnimation(.easeInOut(duration: 0.16)) {
                 isHovering = hovering
             }
@@ -341,54 +503,168 @@ public struct TypingSpritePetView: View {
 
     // MARK: - Optical Glass & Porcelain Components
 
-    private func opticalAntigravityCapsule(workspace: String?, status: String, isHighTempo: Bool) -> some View {
-        HStack(spacing: 6.5) {
-            FluidPulseBarsView(isHighTempo: isHighTempo)
-
-            HStack(spacing: 4) {
-                if let workspace, !workspace.isEmpty {
-                    Text(workspace)
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.56))
-                        .lineLimit(1)
-                    Text("·")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.35))
-                }
-                Text(status)
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.94))
-                    .lineLimit(1)
-            }
-
-            if state.activeSessionCount > 1 {
-                Text("×\(state.activeSessionCount)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .padding(.horizontal, 4.5)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.white.opacity(0.14)))
-            }
+    private func descriptor(for phase: AntigravityActivityPhase) -> (status: String, isHighTempo: Bool, tint: [Color]) {
+        switch phase {
+        case .idle:
+            return ("待命中", false, [Color.white, Color.white.opacity(0.7)])
+        case .thinking:
+            return ("思考构思中", false, [Color(red: 0.56, green: 0.90, blue: 1.00), Color(red: 0.78, green: 0.68, blue: 1.00)])
+        case let .editingCode(fileName):
+            let text = (fileName?.isEmpty == false) ? "编写 \(fileName!)" : "编写代码中"
+            return (text, true, [Color(red: 0.45, green: 0.96, blue: 0.82), Color(red: 0.74, green: 0.66, blue: 1.00)])
+        case .runningCommand:
+            return ("运行终端命令", false, [Color(red: 1.00, green: 0.84, blue: 0.46), Color(red: 0.98, green: 0.60, blue: 0.40)])
+        case let .researching(toolName):
+            return (toolName, false, [Color(red: 0.50, green: 0.92, blue: 1.00), Color(red: 0.68, green: 0.74, blue: 1.00)])
+        case let .backgroundTask(label):
+            return ("后台 · \(label)", false, [Color(red: 1.00, green: 0.86, blue: 0.48), Color(red: 0.48, green: 0.92, blue: 1.00)])
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 5.5)
+    }
+
+    private func wispAccentColor(_ kind: SubagentWispKind) -> Color {
+        switch kind {
+        case .researchCyan: return Color(red: 0.40, green: 0.94, blue: 1.00)
+        case .browserAmber: return Color(red: 1.00, green: 0.82, blue: 0.40)
+        case .creativePink: return Color(red: 0.98, green: 0.62, blue: 0.92)
+        case .generalViolet: return Color(red: 0.78, green: 0.68, blue: 1.00)
+        }
+    }
+
+    private func opticalAntigravityTelemetryCard(
+        session: AntigravitySessionSnapshot,
+        totalSessions: Int,
+        currentIndex: Int
+    ) -> some View {
+        let info = descriptor(for: session.phase)
+        let goalText = session.primaryGoalText
+        let activeSubagent: SubagentActivityDetail? = session.subagents.isEmpty
+            ? nil
+            : session.subagents[state.subagentTickerIndex % session.subagents.count]
+        let isRichCard = (goalText != nil) || (activeSubagent != nil) || (totalSessions > 1)
+        let cornerRadius: CGFloat = isRichCard ? 13.5 : 16
+
+        return ZStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 4.5) {
+            // Row 1: Waveform + Workspace Tag + Live Status + Multi-Workspace Carousel Indicator
+            HStack(spacing: 5.5) {
+                FluidPulseBarsView(isHighTempo: info.isHighTempo, tintPair: info.tint)
+
+                if let ws = session.workspace, !ws.isEmpty {
+                    Text(ws)
+                        .font(.system(size: 9.2, weight: .bold, design: .rounded))
+                        .foregroundStyle(info.tint.first ?? .white)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.11))
+                        )
+                        .lineLimit(1)
+                }
+
+                Text(info.status)
+                    .font(.system(size: 10.2, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.95))
+                    .lineLimit(1)
+
+                if totalSessions > 1 {
+                    Spacer(minLength: 4)
+                    HStack(spacing: 3) {
+                        ForEach(0..<min(totalSessions, 4), id: \.self) { i in
+                            let isCurrent = (i == currentIndex % min(totalSessions, 4))
+                            Capsule()
+                                .fill(isCurrent ? Color.white.opacity(0.92) : Color.white.opacity(0.28))
+                                .frame(width: isCurrent ? 8 : 3.5, height: 3.5)
+                        }
+                        Text("\(currentIndex + 1)/\(totalSessions)")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.72))
+                            .padding(.leading, 1)
+                    }
+                }
+            }
+
+            // Row 2: Current Work Goal (`lastUserInput` / `update_focus`)
+            if let goalText, !goalText.isEmpty {
+                Rectangle()
+                    .fill(Color.white.opacity(0.09))
+                    .frame(height: 0.5)
+
+                HStack(spacing: 4.5) {
+                    Image(systemName: "scope")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Color(red: 0.68, green: 0.88, blue: 1.00))
+
+                    Text(goalText)
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.84))
+                        .lineLimit(1)
+                }
+            }
+
+            // Row 3: Active Subagent Role & Goal Strip
+            if let sub = activeSubagent {
+                HStack(spacing: 4.5) {
+                    Circle()
+                        .fill(wispAccentColor(sub.kind))
+                        .frame(width: 5.5, height: 5.5)
+                        .shadow(color: wispAccentColor(sub.kind).opacity(0.75), radius: 3)
+
+                    Text(sub.role)
+                        .font(.system(size: 9.0, weight: .bold, design: .rounded))
+                        .foregroundStyle(wispAccentColor(sub.kind))
+                        .lineLimit(1)
+
+                    if let subGoal = sub.goal, !subGoal.isEmpty {
+                        Text("·")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.35))
+                        Text(subGoal)
+                            .font(.system(size: 9.0, weight: .medium, design: .rounded))
+                            .foregroundStyle(Color.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
+
+                    if session.subagents.count > 1 {
+                        Spacer(minLength: 2)
+                        Text("+\(session.subagents.count - 1)")
+                            .font(.system(size: 8.2, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.white.opacity(0.76))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 0.5)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                    }
+                }
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(0.075))
+                )
+            }
+            }
+            .id("\(session.id)-\(activeSubagent?.id ?? "none")")
+            .transition(.microHeadFloat(enterY: 3, exitY: -3, enterScale: 1.0))
+        }
+        .padding(.horizontal, 10.5)
+        .padding(.vertical, isRichCard ? 7 : 5.5)
+        .frame(maxWidth: 244, alignment: .leading)
         .background(
             ZStack {
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(.ultraThinMaterial)
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color(red: 0.17, green: 0.14, blue: 0.26).opacity(0.82),
-                                Color(red: 0.12, green: 0.10, blue: 0.19).opacity(0.88)
+                                Color(red: 0.16, green: 0.13, blue: 0.25).opacity(0.86),
+                                Color(red: 0.10, green: 0.09, blue: 0.17).opacity(0.92)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
-                // Top-lit overhead specular sheen
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [Color.white.opacity(0.11), .clear],
@@ -399,22 +675,31 @@ public struct TypingSpritePetView: View {
             }
         )
         .overlay(
-            Capsule(style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
                             Color.white.opacity(0.42),
-                            Color(red: 0.80, green: 0.72, blue: 1.00).opacity(0.18),
-                            Color.white.opacity(0.06)
+                            (info.tint.first ?? Color(red: 0.80, green: 0.72, blue: 1.00)).opacity(0.28),
+                            Color.white.opacity(0.07)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 0.65
+                    lineWidth: 0.7
                 )
         )
-        .shadow(color: Color(red: 0.28, green: 0.20, blue: 0.50).opacity(0.22), radius: 10, y: 4)
-        .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+        .shadow(color: Color(red: 0.22, green: 0.16, blue: 0.44).opacity(0.26), radius: 11, y: 4)
+        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .onTapGesture {
+            if totalSessions > 1 || session.subagents.count > 1 {
+                withAnimation(.easeInOut(duration: 0.32)) {
+                    state.advanceSessionCarousel(manual: true)
+                }
+            }
+        }
+        .help(totalSessions > 1 ? "点击立即切换工作区（每 15 秒静默轮播，悬停暂停）" : "Antigravity 实时工作状态")
     }
 
     private func porcelainSpeechCloud(text: String) -> some View {
@@ -474,6 +759,195 @@ public struct TypingSpritePetView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+
+    private var wellnessHaloColor: Color {
+        switch state.activeWellnessAlert {
+        case .pomodoroCompleted:
+            return Color(red: 0.96, green: 0.42, blue: 0.46).opacity(0.62)
+        case .sedentaryRestDue:
+            return Color(red: 0.24, green: 0.82, blue: 0.54).opacity(0.62)
+        case nil:
+            return Color(red: 0.16, green: 0.10, blue: 0.30).opacity(0.22)
+        }
+    }
+
+    private func wellnessReminderBanner(alert: WellnessReminderAlert) -> some View {
+        let isPomodoro: Bool
+        if case .pomodoroCompleted = alert { isPomodoro = true } else { isPomodoro = false }
+        let primaryTint = isPomodoro
+            ? Color(red: 0.90, green: 0.34, blue: 0.38)
+            : Color(red: 0.16, green: 0.66, blue: 0.44)
+        let secondaryTint = isPomodoro
+            ? Color(red: 0.56, green: 0.36, blue: 0.88)
+            : Color(red: 0.18, green: 0.58, blue: 0.68)
+
+        return TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+            let pulse = 0.5 + 0.5 * sin(timeline.date.timeIntervalSinceReferenceDate * 4.2)
+            VStack(spacing: 5) {
+                Text(alert.title)
+                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Text(alert.subtitle)
+                    .font(.system(size: 9.8, weight: .medium, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.90))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                HStack(spacing: 6) {
+                    if isPomodoro {
+                        Button {
+                            state.toggleFocusTimer()
+                        } label: {
+                            Text("再来一轮")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(primaryTint)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.white.opacity(0.95)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            state.dismissWellnessAlert()
+                        } label: {
+                            Text("去歇会儿")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.white.opacity(0.22)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            state.acknowledgeSedentaryBreakAndRefill()
+                        } label: {
+                            Text("喝口水休息")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(primaryTint)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.white.opacity(0.95)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            state.snoozeSedentaryReminder(minutes: 10)
+                        } label: {
+                            Text("稍后 10 分")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8.5)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.white.opacity(0.22)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8.5)
+            .frame(maxWidth: 232)
+            .background(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [primaryTint.opacity(0.95), secondaryTint.opacity(0.95)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.42 + pulse * 0.42), lineWidth: 1.35)
+                    )
+            )
+            .shadow(color: primaryTint.opacity(0.32 + pulse * 0.28), radius: 10 + CGFloat(pulse) * 6, y: 3)
+        }
+    }
+
+    private func stardustDropActionBar(offer: StardustDropOffer) -> some View {
+        VStack(spacing: 4) {
+            Text(offer.shortSummary)
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(inkColor.opacity(0.68))
+                .lineLimit(1)
+
+            HStack(spacing: 5) {
+                Button {
+                    state.executeDropPurifyCopy()
+                } label: {
+                    Text(offer.kind.purifyButtonTitle)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.white.opacity(0.94))
+                                .overlay(Capsule().stroke(accent.opacity(0.28), lineWidth: 0.7))
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    state.executeDropSendToAntigravity()
+                } label: {
+                    Text("🚀 交给 AI")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [accent, Color(red: 0.24, green: 0.62, blue: 0.86)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    state.pendingDropOffer = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(inkColor.opacity(0.55))
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.black.opacity(0.06)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6.5)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.white.opacity(0.82))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.92), lineWidth: 0.8)
+                )
+        )
+        .shadow(color: Color(red: 0.22, green: 0.16, blue: 0.42).opacity(0.16), radius: 10, y: 4)
     }
 
     // MARK: - Overlay (Keycap Glow + Upward Stardust Motes)
@@ -597,35 +1071,56 @@ public struct TypingSpritePetView: View {
             }
 
             ForEach(state.popups) { pop in
-                let age = min(max(now.timeIntervalSince(pop.createdAt), 0), 1.25)
-                let prog = CGFloat(age / 1.25)
-                let curY = pop.y * s - prog * 24
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Color(red: 0.94, green: 0.48, blue: 0.68))
-                    .scaleEffect(1.0 + prog * 0.22)
-                    .opacity(Double(1.0 - prog))
-                    .position(x: pop.x * s, y: curY)
+                let maxDur: Double = (pop.style == .heart) ? 1.25 : 1.65
+                let age = min(max(now.timeIntervalSince(pop.createdAt), 0), maxDur)
+                let prog = CGFloat(age / maxDur)
+                switch pop.style {
+                case .heart:
+                    let curY = pop.y * s - prog * 24
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(red: 0.94, green: 0.48, blue: 0.68))
+                        .scaleEffect(1.0 + prog * 0.22)
+                        .opacity(Double(1.0 - prog))
+                        .position(x: pop.x * s, y: curY)
+                case let .musicNote(alt):
+                    let swayX = sin(prog * .pi * 2.0) * (alt ? -7.0 : 7.0)
+                    let curY = pop.y * s - prog * 28
+                    Text(alt ? "♫" : "♪")
+                        .font(.system(size: alt ? 12.5 : 13.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.72, green: 0.60, blue: 1.00),
+                                    Color(red: 0.48, green: 0.86, blue: 1.00)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .shadow(color: Color(red: 0.56, green: 0.44, blue: 0.92).opacity(0.35), radius: 3)
+                        .rotationEffect(.degrees(Double(swayX * 1.6)))
+                        .scaleEffect(0.86 + sin(.pi * prog) * 0.26)
+                        .opacity(Double(sin(.pi * prog) * 0.92))
+                        .position(x: pop.x * s + swayX, y: curY)
+                }
             }
-        }
-    }
-
-    private var antigravityDescriptor: (workspace: String?, status: String, isHighTempo: Bool)? {
-        let fallbackWS = state.activeSessions.values.max(by: { $0.updatedAt < $1.updatedAt })?.workspace
-        switch state.agyActivity {
-        case .idle:
-            return nil
-        case let .thinking(ws):
-            return (ws ?? fallbackWS, "思考构思中", false)
-        case let .editingCode(fileName):
-            if let fileName, !fileName.isEmpty {
-                return (fallbackWS, "编写 \(fileName)", true)
+            if state.hasUncommittedCheckpointBookmark {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 1.0, green: 0.84, blue: 0.36),
+                                Color(red: 0.94, green: 0.56, blue: 0.18)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .shadow(color: Color(red: 0.96, green: 0.66, blue: 0.20).opacity(0.55), radius: 4)
+                    .position(x: 0.315 * s, y: 0.815 * s)
             }
-            return (fallbackWS, "编写代码中", true)
-        case .runningCommand:
-            return (fallbackWS, "运行终端命令", false)
-        case let .researching(toolName):
-            return (fallbackWS, toolName, false)
         }
     }
 

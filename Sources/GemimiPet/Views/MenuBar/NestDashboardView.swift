@@ -9,7 +9,7 @@ public struct NestDashboardView: View {
     @State private var agyPluginInstalled: Bool = AntigravityBridgeService.isGlobalPluginInstalled()
 
     public static let panelWidth: CGFloat = 312
-    public static let panelHeight: CGFloat = 372
+    public static let panelHeight: CGFloat = 446
 
     private let accent = Color(red: 0.49, green: 0.41, blue: 0.88)
     private let cyanAccent = Color(red: 0.14, green: 0.62, blue: 0.80)
@@ -31,10 +31,13 @@ public struct NestDashboardView: View {
     public var body: some View {
         VStack(spacing: 10) {
             topBar
-            dailyPulseCard
-            modeAndRadarCard
-            wellnessCard
-            Spacer(minLength: 0)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 10) {
+                    dailyPulseCard
+                    modeAndRadarCard
+                    wellnessCard
+                }
+            }
             footerRow
         }
         .padding(.horizontal, 14)
@@ -122,6 +125,17 @@ public struct NestDashboardView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(accent.opacity(0.11)))
+        } else if state.hasUncommittedCheckpointBookmark {
+            HStack(spacing: 3.5) {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 8.5, weight: .bold))
+                Text("待存星签")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(Color(red: 0.85, green: 0.52, blue: 0.12))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color(red: 0.96, green: 0.72, blue: 0.22).opacity(0.16)))
         } else {
             Text("安静陪伴中")
                 .font(.system(size: 10, weight: .medium, design: .rounded))
@@ -149,6 +163,11 @@ public struct NestDashboardView: View {
             pulseMetric(
                 value: "\(state.save.dailyPulse.aiTasksCompleted)",
                 label: "AI 完工"
+            )
+            Divider().frame(height: 26)
+            pulseMetric(
+                value: "\(state.save.dailyPulse.gitCommitsToday)",
+                label: "Git 星签"
             )
         }
         .padding(.vertical, 10)
@@ -230,24 +249,94 @@ public struct NestDashboardView: View {
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            state.setAntigravityActivity(.researching(label: "查阅 Live2DPetMetalView.swift"), ttl: 4.5)
-                            state.onSoundEvent?(.agyComplete)
-                            state.say("✦ 悬浮全息屏查阅分析试演中喵~", mood: .typing, duration: 2.6)
-                        } label: {
-                            Text("试演")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(accent)
-                                .padding(.horizontal, 7.5)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(accent.opacity(0.10)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 3)
+
+                let sessions = state.orderedActiveSessions
+                if !sessions.isEmpty {
+                    VStack(spacing: 5) {
+                        ForEach(Array(sessions.prefix(3).enumerated()), id: \.element.id) { idx, session in
+                            let isFeatured = (sessions.count == 1) || (idx == state.sessionCarouselIndex % sessions.count)
+                            Button {
+                                state.selectSessionInCarousel(id: session.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(isFeatured ? cyanAccent : Color.black.opacity(0.22))
+                                            .frame(width: 5.5, height: 5.5)
+
+                                        Text(session.workspace ?? "Antigravity")
+                                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                                            .foregroundStyle(textPrimary)
+                                            .lineLimit(1)
+
+                                        Text(phaseShortLabel(session.phase))
+                                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(accent)
+                                            .lineLimit(1)
+
+                                        Spacer(minLength: 2)
+
+                                        if sessions.count > 1 && isFeatured {
+                                            Text("轮播中")
+                                                .font(.system(size: 8.2, weight: .bold, design: .rounded))
+                                                .foregroundStyle(cyanAccent)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(cyanAccent.opacity(0.12)))
+                                        }
+                                    }
+
+                                    if let goal = session.primaryGoalText {
+                                        Text("目标：\(goal)")
+                                            .font(.system(size: 9.2, design: .rounded))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .padding(.leading, 10.5)
+                                    }
+
+                                    if let sub = session.subagents.first {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(wispDotColor(sub.kind))
+                                                .frame(width: 4.5, height: 4.5)
+                                            Text(sub.role)
+                                                .font(.system(size: 8.8, weight: .bold, design: .rounded))
+                                                .foregroundStyle(textPrimary.opacity(0.82))
+                                            if let subGoal = sub.goal, !subGoal.isEmpty {
+                                                Text("· \(subGoal)")
+                                                    .font(.system(size: 8.8, design: .rounded))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            if session.subagents.count > 1 {
+                                                Text("+\(session.subagents.count - 1)")
+                                                    .font(.system(size: 8.2, weight: .bold, design: .monospaced))
+                                                    .foregroundStyle(accent)
+                                            }
+                                        }
+                                        .padding(.leading, 10.5)
+                                    }
+                                }
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 5.5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(isFeatured ? accent.opacity(0.065) : Color.black.opacity(0.025))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(isFeatured ? accent.opacity(0.22) : .clear, lineWidth: 0.6)
+                                        )
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
 
             if state.save.inputMode.allowsUserKeyboard && (!state.hasInputPermission || !state.save.inputMode.allowsAntigravity) {
@@ -293,6 +382,26 @@ public struct NestDashboardView: View {
         .background(cardSurface)
     }
 
+    private func phaseShortLabel(_ phase: AntigravityActivityPhase) -> String {
+        switch phase {
+        case .idle: return "待命"
+        case .thinking: return "思考构思"
+        case let .editingCode(file): return file.map { "编写 \($0)" } ?? "改写代码"
+        case .runningCommand: return "终端命令"
+        case let .researching(label): return label
+        case let .backgroundTask(label): return "后台 · \(label)"
+        }
+    }
+
+    private func wispDotColor(_ kind: SubagentWispKind) -> Color {
+        switch kind {
+        case .researchCyan: return Color(red: 0.14, green: 0.72, blue: 0.88)
+        case .browserAmber: return Color(red: 0.92, green: 0.60, blue: 0.16)
+        case .creativePink: return Color(red: 0.86, green: 0.36, blue: 0.76)
+        case .generalViolet: return accent
+        }
+    }
+
     private var radarSubtitleText: String {
         if !agyPluginInstalled {
             return "尚未安装 Antigravity 全局联动插件"
@@ -307,6 +416,8 @@ public struct NestDashboardView: View {
                 return "正在执行终端命令…"
             case let .researching(tool):
                 return "正在\(tool)…"
+            case let .backgroundTask(label):
+                return "后台巡航：\(label)…"
             case .idle:
                 break
             }
@@ -321,135 +432,278 @@ public struct NestDashboardView: View {
 
     private var wellnessCard: some View {
         VStack(spacing: 9) {
-            // Row 1: 25-Minute Pomodoro Focus
-            HStack(spacing: 8) {
-                Image(systemName: "timer")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 18)
+            // Row 1: Multi-Tier Pomodoro Focus (`15 / 25 / 35 / 45 / 60` min) + Live Progress Bar
+            VStack(spacing: 6.5) {
+                HStack(spacing: 8) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .frame(width: 18)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("番茄专注钟")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                    Text(state.save.dailyPulse.focusSessionsCompleted > 0
-                         ? "今日已完成 \(state.save.dailyPulse.focusSessionsCompleted) 轮专注"
-                         : "25 分钟沉浸推进，到点轻音提醒")
-                        .font(.system(size: 9.5, design: .rounded))
-                        .foregroundStyle(.secondary)
-                }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("番茄专注钟")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(state.save.dailyPulse.focusSessionsCompleted > 0
+                             ? "今日已完成 \(state.save.dailyPulse.focusSessionsCompleted) 轮专注"
+                             : "自选专注时长，到点醒目弹窗与铃声提醒")
+                            .font(.system(size: 9.5, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
 
-                Spacer()
+                    Spacer()
 
-                if state.focusEndAt != nil {
-                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                        let rem = state.remainingFocusSeconds(at: context.date) ?? 0
+                    if state.focusEndAt != nil {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            let rem = state.remainingFocusSeconds(at: context.date) ?? 0
+                            Button {
+                                state.toggleFocusTimer(now: context.date)
+                            } label: {
+                                Text(String(format: "%02d:%02d · 结束", rem / 60, rem % 60))
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(Capsule().fill(accent))
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
                         Button {
-                            state.toggleFocusTimer(now: context.date)
+                            state.toggleFocusTimer()
                         } label: {
-                            Text(String(format: "%02d:%02d · 结束", rem / 60, rem % 60))
-                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white)
+                            Text("开启 \(state.save.focusDuration.rawValue):00")
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(accent)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4.5)
-                                .background(Capsule().fill(accent))
+                                .background(Capsule().fill(accent.opacity(0.11)))
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
-                } else {
-                    Button {
-                        state.toggleFocusTimer()
-                    } label: {
-                        Text("开启 25:00")
-                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(Capsule().fill(accent.opacity(0.11)))
-                            .contentShape(Capsule())
+                }
+
+                if state.focusEndAt != nil {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        let ratio = state.focusProgressFraction(at: context.date)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.black.opacity(0.06))
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.94, green: 0.44, blue: 0.46), accent],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: max(ratio > 0.005 ? 6 : 0, geo.size.width * CGFloat(ratio)))
+                            }
+                        }
+                        .frame(height: 4.5)
+                        .padding(.leading, 26)
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(FocusDurationOption.allCases) { option in
+                            let selected = (state.save.focusDuration == option)
+                            Button {
+                                state.selectFocusDuration(option)
+                            } label: {
+                                Text(option.label)
+                                    .font(.system(size: 10, weight: selected ? .bold : .medium, design: .rounded))
+                                    .foregroundStyle(selected ? accent : textPrimary.opacity(0.62))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(selected ? Color.white : Color.black.opacity(0.035))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(selected ? accent.opacity(0.32) : .clear, lineWidth: 0.7)
+                                            )
+                                            .shadow(color: .black.opacity(selected ? 0.04 : 0), radius: 1.5, y: 0.5)
+                                    )
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.leading, 26)
                 }
             }
 
             Divider()
 
-            // Row 2: Smart Idle-Aware Eye-Care Rest Reminder
-            HStack(spacing: 8) {
-                Image(systemName: "leaf.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.30, green: 0.68, blue: 0.44))
-                    .frame(width: 18)
+            // Row 2: Smart Idle-Aware Eye-Care Rest Reminder + Live Progress Bar
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.24, green: 0.68, blue: 0.44))
+                        .frame(width: 18)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("连续久坐护眼提醒")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                    Text("离席满 5 分钟自动重置计时")
-                        .font(.system(size: 9.5, design: .rounded))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    state.save.restInterval = state.save.restInterval.next()
-                    state.persistSave()
-                } label: {
-                    Text(state.save.restInterval.label)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(state.save.restReminderEnabled ? accent : .secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.black.opacity(0.05)))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("点击切换连续专注提醒间隔（30 / 45 / 60 分钟）")
-
-                Toggle("", isOn: Binding(
-                    get: { state.save.restReminderEnabled },
-                    set: {
-                        state.save.restReminderEnabled = $0
-                        if !$0 { state.continuousActiveSeconds = 0 }
-                        state.persistSave()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("连续久坐护眼提醒")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        let satMins = Int((state.continuousActiveSeconds / 60.0).rounded(.down))
+                        let limitMins = state.save.restInterval.rawValue
+                        Text(state.save.restReminderEnabled
+                             ? "已连续专注 \(satMins) / \(limitMins) 分钟（离席 5 分重置）"
+                             : "离席满 5 分钟自动重置计时")
+                            .font(.system(size: 9.5, design: .rounded))
+                            .foregroundStyle(.secondary)
                     }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+
+                    Spacer()
+
+                    Button {
+                        state.save.restInterval = state.save.restInterval.next()
+                        state.persistSave()
+                    } label: {
+                        Text(state.save.restInterval.label)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(state.save.restReminderEnabled ? accent : .secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.black.opacity(0.05)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击切换连续专注提醒间隔（30 / 45 / 60 分钟）")
+
+                    Toggle("", isOn: Binding(
+                        get: { state.save.restReminderEnabled },
+                        set: {
+                            state.save.restReminderEnabled = $0
+                            if !$0 { state.continuousActiveSeconds = 0 }
+                            state.persistSave()
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                }
+
+                if state.save.restReminderEnabled {
+                    let threshold = Double(max(1, state.save.restInterval.rawValue * 60))
+                    let ratio = min(max(state.continuousActiveSeconds / threshold, 0.0), 1.0)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.06))
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: ratio >= 0.78
+                                            ? [Color(red: 0.96, green: 0.64, blue: 0.22), Color(red: 0.90, green: 0.36, blue: 0.32)]
+                                            : [Color(red: 0.32, green: 0.78, blue: 0.56), Color(red: 0.22, green: 0.66, blue: 0.80)],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .frame(width: max(ratio > 0.005 ? 6 : 0, geo.size.width * CGFloat(ratio)))
+                        }
+                    }
+                    .frame(height: 4.5)
+                    .padding(.leading, 26)
+                }
             }
         }
         .padding(10.5)
         .background(cardSurface)
     }
 
-    // MARK: - 5. Footer Preferences Row
+    // MARK: - 5. Footer Preferences Area (Opacity Percentage Slider + Sound Theme + Reset)
 
     private var footerRow: some View {
-        HStack {
-            Toggle("温润麻将键音", isOn: Binding(
-                get: { state.save.typingSoundEnabled },
-                set: { state.save.typingSoundEnabled = $0; state.persistSave() }
-            ))
-            .font(.system(size: 11.5, design: .rounded))
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-
-            Spacer()
-
-            Button {
-                onResetPosition()
-            } label: {
-                Text("归位右下角")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
+        VStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "circle.lefthalf.filled")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(accent)
-                    .padding(.vertical, 3)
-                    .padding(.horizontal, 6)
-                    .contentShape(Rectangle())
+
+                Text("透明度")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+
+                Slider(
+                    value: Binding(
+                        get: { Double(state.save.widgetOpacityPercent) },
+                        set: { state.setWidgetOpacityPercent(Int($0.rounded())) }
+                    ),
+                    in: 25...100,
+                    step: 1
+                )
+                .controlSize(.mini)
+                .tint(accent)
+
+                Button {
+                    state.setWidgetOpacityPercent(100)
+                } label: {
+                    Text("\(state.save.widgetOpacityPercent)%")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(accent)
+                        .frame(width: 36, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("点击恢复 100% 不透明")
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(cardSurface)
+
+            HStack(spacing: 6) {
+                Text("键音")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 2) {
+                    ForEach(TypingSoundTheme.allCases) { theme in
+                        let selected = (state.save.typingSoundTheme == theme)
+                        Button {
+                            state.save.typingSoundTheme = theme
+                            state.persistSave()
+                            if theme != .off {
+                                state.lastKeyPitchHint = 0.5
+                                state.onSoundEvent?(.typePop)
+                            }
+                        } label: {
+                            Text(theme.shortLabel)
+                                .font(.system(size: 10, weight: selected ? .bold : .medium, design: .rounded))
+                                .foregroundStyle(selected ? accent : textPrimary.opacity(0.62))
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(selected ? Color.white : .clear)
+                                        .shadow(color: .black.opacity(selected ? 0.05 : 0), radius: 1.5, y: 0.5)
+                                )
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(Capsule(style: .continuous).fill(Color.black.opacity(0.045)))
+
+                Spacer(minLength: 4)
+
+                Button {
+                    onResetPosition()
+                } label: {
+                    Text("归位右下角")
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(accent)
+                        .padding(.vertical, 3)
+                        .padding(.horizontal, 5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 3)
         }
-        .padding(.horizontal, 3)
     }
 
     private var cardSurface: some View {

@@ -13,14 +13,70 @@ public enum AIChoreographyMode: Equatable {
 
 public enum HoloScreenMode: Int, Equatable {
     case hidden = 0
-    case fileInspector = 1 // Floating translucent file/code reader with scrolling token lines & reading highlight
-    case deepAnalysis = 2  // Floating translucent reasoning HUD with Gemini star-prism reticle & wave bars
+    case fileInspector = 1   // Floating translucent file/code reader with scrolling token lines & reading highlight
+    case deepAnalysis = 2    // Floating translucent reasoning HUD with Gemini star-prism reticle & wave bars
+    case terminalMatrix = 3  // Live terminal pulse oscilloscope waveform & vertical build matrix bars (`run_command`)
+    case emeraldSuccess = 4  // Triumphant emerald-mint harmonic sweep on task/command completion
+    case amberGlitch = 5     // Amber-coral horizontal glitch-shear & warning ripple on tool/command error
+}
+
+public enum SubagentWispKind: Int, Equatable, CaseIterable {
+    case researchCyan = 0
+    case browserAmber = 1
+    case creativePink = 2
+    case generalViolet = 3
+}
+
+public struct SubagentWispSpec: Equatable, Identifiable {
+    public let id: String
+    public let kind: SubagentWispKind
+
+    public init(id: String, kind: SubagentWispKind) {
+        self.id = id
+        self.kind = kind
+    }
 }
 
 public enum EarFlutterSide: Equatable {
     case left
     case right
     case both
+}
+
+public enum SignatureMotionKind: String, CaseIterable, Equatable {
+    case subagentSummon      // Glance at hairclip -> launch pop -> follow wisp swoop -> conductor nod
+    case subagentRecall      // Eyes catch returning wisp at hairclip -> playful tilt -> wink
+    case holoGlitchStartle   // Crisp feline startle recoil + brief quiver -> focused pout lean-in
+    case holoVictoryCheer    // Two buoyant victory hops + proud sway + wide happy tail
+    case drinkRefillSavor    // Lean toward mug -> eyes-closed aromatic sway -> refreshed lift smile
+    case dropReceivedInspect // Cushioned catch dip -> curious left-right payload inspection tilts
+    case dropMagicPurify     // Left-right magic tap flourish + upward sparkle lift
+    case dropMagicLaunch     // Right-paw upward toss salute + skyward gaze track + wink
+    case gitCommitCelebrate  // Enter strike -> two celebration hops gazing up at fireworks -> proud wink
+    case backgroundTaskLaunch // Dual launch tap -> upward spring lift tracking orbital beacon -> ear perk -> reassuring wink
+
+    public var duration: Float {
+        switch self {
+        case .subagentSummon: return 1.25
+        case .subagentRecall: return 0.95
+        case .holoGlitchStartle: return 1.35
+        case .holoVictoryCheer: return 1.45
+        case .drinkRefillSavor: return 1.65
+        case .dropReceivedInspect: return 1.15
+        case .dropMagicPurify: return 1.10
+        case .dropMagicLaunch: return 1.05
+        case .gitCommitCelebrate: return 1.85
+        case .backgroundTaskLaunch: return 1.45
+        }
+    }
+}
+
+public struct SignatureMotionSample: Equatable {
+    public var headTiltOffset: Float = 0
+    public var verticalOffset: Float = 0  // Positive = dip down, negative = upward spring hop
+    public var lookOverride: SIMD2<Float>? = nil
+    public var tailAmpBoost: Float = 0
+    public var tailSpeedBoost: Float = 0
 }
 
 /// Direct zero-latency bridge from `GardenerBrain` straight into the Metal `MTKView` coordinator.
@@ -30,6 +86,12 @@ public final class Live2DAnimationBridge {
     public private(set) var currentAIMode: AIChoreographyMode = .none
     public private(set) var currentHoloMode: HoloScreenMode = .hidden
     public private(set) var currentContextExpression: FacialExpression = .neutral
+    public private(set) var currentDrinkFillLevel: Float = 1.0
+    public private(set) var currentNightAmbient: Float = 0.0
+    public private(set) var currentChamomileTeaBlend: Float = 0.0
+    public private(set) var activeWisps: [SubagentWispSpec] = []
+    public private(set) var lastSignatureMotion: SignatureMotionKind?
+    public private(set) var isDropHoverAnticipating: Bool = false
 
     public init() {}
 
@@ -95,6 +157,52 @@ public final class Live2DAnimationBridge {
     public func releaseTapHand() {
         coordinator?.releaseTapHandImmediately()
     }
+
+    public func setMusicGrooveActive(_ active: Bool) {
+        coordinator?.setMusicGrooveActive(active)
+    }
+
+    public func triggerHoloSuccessSweep(duration: Float = 1.65) {
+        coordinator?.triggerHoloSuccessSweep(duration: duration)
+    }
+
+    public func triggerHoloAlertGlitch(duration: Float = 2.2) {
+        coordinator?.triggerHoloAlertGlitch(duration: duration)
+    }
+
+    public func setDrinkFillLevel(_ level: Float) {
+        currentDrinkFillLevel = min(max(level, 0.25), 1.0)
+        coordinator?.setDrinkFillLevel(currentDrinkFillLevel)
+    }
+
+    public func setCircadianAmbient(nightAmbient: Float, chamomileTeaBlend: Float) {
+        currentNightAmbient = min(max(nightAmbient, 0.0), 1.0)
+        currentChamomileTeaBlend = min(max(chamomileTeaBlend, 0.0), 1.0)
+        coordinator?.setCircadianAmbient(
+            nightAmbient: currentNightAmbient,
+            chamomileTeaBlend: currentChamomileTeaBlend
+        )
+    }
+
+    public func setSubagentWisps(_ wisps: [SubagentWispSpec]) {
+        let capped = Array(wisps.prefix(3))
+        activeWisps = capped
+        coordinator?.setSubagentWisps(capped)
+    }
+
+    public func playSignatureMotion(_ kind: SignatureMotionKind) {
+        lastSignatureMotion = kind
+        coordinator?.startSignatureMotion(kind)
+    }
+
+    public func setDropHoverAnticipation(_ active: Bool) {
+        isDropHoverAnticipating = active
+        coordinator?.setDropHoverAnticipation(active)
+    }
+
+    public func notifyMusicBoxPitchSway(pitchHint: Float, isChordResolve: Bool) {
+        coordinator?.receiveMusicBoxPitchSway(pitchHint: pitchHint, isChordResolve: isChordResolve)
+    }
 }
 
 struct TailVertex {
@@ -117,7 +225,11 @@ private struct CharacterUniforms {
     var earTwitchR: Float
     var keyGlow: Float
     var holoOpen: Float
-    var holoVariant: Float
+    var holoFileWeight: Float
+    var holoAnalysisWeight: Float
+    var holoTerminalWeight: Float
+    var holoSuccessFlash: Float
+    var holoGlitchAlert: Float
     var faceOverlayActive: Float
     var eyeScaleL: Float
     var eyeScaleR: Float
@@ -126,6 +238,21 @@ private struct CharacterUniforms {
     var cheekWarmth: Float
     var isLeftClosedPlate: Float
     var isRightClosedPlate: Float
+    var nightAmbient: Float
+    var drinkFillLevel: Float
+    var chamomileTeaBlend: Float
+    var wisp0X: Float
+    var wisp0Y: Float
+    var wisp0Alpha: Float
+    var wisp0Kind: Float
+    var wisp1X: Float
+    var wisp1Y: Float
+    var wisp1Alpha: Float
+    var wisp1Kind: Float
+    var wisp2X: Float
+    var wisp2Y: Float
+    var wisp2Alpha: Float
+    var wisp2Kind: Float
 }
 
 public final class PassthroughMTKView: MTKView {
@@ -211,7 +338,32 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var holoMode: HoloScreenMode = .hidden
         private var holoOpenPos: Float = 0
         private var holoOpenVel: Float = 0
-        private var holoVariantBlend: Float = 0
+        private var holoFileBlend: Float = 1.0
+        private var holoAnalysisBlend: Float = 0.0
+        private var holoTerminalBlend: Float = 0.0
+        private var holoSuccessRemaining: Float = 0.0
+        private var holoGlitchRemaining: Float = 0.0
+
+        private var targetNightAmbient: Float = 0.0
+        private var nightAmbientPos: Float = 0.0
+        private var targetDrinkFill: Float = 1.0
+        private var drinkFillPos: Float = 1.0
+        private var targetChamomileBlend: Float = 0.0
+        private var chamomileBlendPos: Float = 0.0
+
+        private struct LiveWispSlot {
+            var id: String
+            var kind: SubagentWispKind
+            var phaseOffset: Float
+            var spawnProgress: Float // 0 -> 1 flying out from star hairclip (0.699, 0.252)
+            var recalling: Bool
+            var recallProgress: Float // 0 -> 1 arcing swiftly back into hairclip
+            var lastOrbitPos: SIMD2<Float>
+            var currentPos: SIMD2<Float>
+            var alpha: Float
+        }
+        private var wispSlots: [LiveWispSlot] = []
+        private static let hairclipAnchor = SIMD2<Float>(0.699, 0.252)
         private var aiCustomLook: SIMD2<Float>?
         private var aiCustomHeadTilt: Float?
         private var aiTailMoodSpeed: Float = 1.0
@@ -259,8 +411,23 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var lookPos = SIMD2<Float>(0, 0)
         private var lookVel = SIMD2<Float>(0, 0)
 
-        // Smooth Typing Groove [0, 1]
+        // Smooth Typing Groove [0, 1], External Media Rhythm Groove [0, 1], Drop Anticipation & Signature Motion Rig
         private var typingGroove: Float = 0
+        private var isMusicGrooving: Bool = false
+        private var musicGrooveBlend: Float = 0
+        private var musicBeatEarCountdown: Float = 1.18
+        private var musicBarCounter: Int = 0
+
+        private var isDropHovering: Bool = false
+        private var dropHoverBlend: Float = 0
+
+        private var musicBoxSwayPos: Float = 0
+        private var musicBoxSwayHold: Float = 0
+
+        private var activeSignatureMotion: SignatureMotionKind?
+        private var signatureElapsed: Float = 0
+        private var signatureBeatStage: Int = 0
+        private var signatureVerticalOffsetPos: Float = 0
 
         // Critically-Damped Head Tilt Spring (single unified smooth angle — ZERO instantaneous jumps!)
         private var headAnglePos: Float = 0
@@ -417,6 +584,263 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             sameHandLiftRemaining = 0
             typingOverridePose = nil
             targetHandLean = 0
+        }
+
+        func setMusicGrooveActive(_ active: Bool) {
+            isMusicGrooving = active
+            if active && hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        func triggerHoloSuccessSweep(duration: Float) {
+            holoSuccessRemaining = max(holoSuccessRemaining, max(0.8, duration))
+            if hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        func triggerHoloAlertGlitch(duration: Float) {
+            holoGlitchRemaining = max(holoGlitchRemaining, max(1.0, duration))
+            if hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        func setDrinkFillLevel(_ level: Float) {
+            targetDrinkFill = simd_clamp(level, 0.25, 1.0)
+        }
+
+        func setCircadianAmbient(nightAmbient: Float, chamomileTeaBlend: Float) {
+            targetNightAmbient = simd_clamp(nightAmbient, 0.0, 1.0)
+            targetChamomileBlend = simd_clamp(chamomileTeaBlend, 0.0, 1.0)
+        }
+
+        func setSubagentWisps(_ specs: [SubagentWispSpec]) {
+            let incomingIDs = Set(specs.map(\.id))
+            // Mark missing active wisps for graceful arc-back recall into Hakimi's star hairclip!
+            for idx in wispSlots.indices {
+                if !incomingIDs.contains(wispSlots[idx].id) && !wispSlots[idx].recalling {
+                    wispSlots[idx].recalling = true
+                    wispSlots[idx].recallProgress = 0.0
+                    wispSlots[idx].lastOrbitPos = wispSlots[idx].currentPos
+                }
+            }
+            // Update existing or spawn new wisps (capped at 3 concurrent shader slots)
+            for (order, spec) in specs.prefix(3).enumerated() {
+                if let existingIdx = wispSlots.firstIndex(where: { $0.id == spec.id }) {
+                    wispSlots[existingIdx].kind = spec.kind
+                    wispSlots[existingIdx].recalling = false
+                    wispSlots[existingIdx].recallProgress = 0.0
+                } else if wispSlots.count < 3 {
+                    let seedPhase = Float(order) * 2.094 + Float(abs(spec.id.hashValue % 100)) * 0.03
+                    wispSlots.append(LiveWispSlot(
+                        id: spec.id,
+                        kind: spec.kind,
+                        phaseOffset: seedPhase,
+                        spawnProgress: 0.0,
+                        recalling: false,
+                        recallProgress: 0.0,
+                        lastOrbitPos: Self.hairclipAnchor,
+                        currentPos: Self.hairclipAnchor,
+                        alpha: 0.0
+                    ))
+                    receiveEarFlutter(.right)
+                }
+            }
+            if !wispSlots.isEmpty && hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        func startSignatureMotion(_ kind: SignatureMotionKind) {
+            activeSignatureMotion = kind
+            signatureElapsed = 0
+            signatureBeatStage = 0
+            if hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        func setDropHoverAnticipation(_ active: Bool) {
+            isDropHovering = active
+            if active && hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        func receiveMusicBoxPitchSway(pitchHint: Float, isChordResolve: Bool) {
+            let clamped = simd_clamp(pitchHint, 0.0, 1.0)
+            // Pianist sway: lower left notes lean softly left, higher right notes lean softly right
+            musicBoxSwayPos = (clamped - 0.5) * 0.056
+            musicBoxSwayHold = isChordResolve ? 0.95 : 0.55
+            if isChordResolve {
+                receiveHeadNod(intensity: 0.65)
+                receiveEarFlutter(.both)
+            }
+            if hostedView?.preferredFramesPerSecond != 60 {
+                hostedView?.preferredFramesPerSecond = 60
+            }
+        }
+
+        /// Pure kinematic evaluator for every v1.3 signature choreography (C1-smooth in/out envelopes, zero snapping).
+        static func evaluateSignatureMotion(_ kind: SignatureMotionKind, elapsed: Float) -> SignatureMotionSample {
+            let dur = max(0.2, kind.duration)
+            let u = simd_clamp(elapsed / dur, 0.0, 1.0)
+            let envIn = min(1.0, u / 0.14)
+            let envOut = min(1.0, (1.0 - u) / 0.18)
+            let env = (envIn * envIn * (3.0 - 2.0 * envIn)) * (envOut * envOut * (3.0 - 2.0 * envOut))
+
+            var s = SignatureMotionSample()
+            switch kind {
+            case .subagentSummon:
+                if u < 0.28 {
+                    let k = u / 0.28
+                    s.headTiltOffset = 0.062 * sin(k * Float.pi * 0.5)
+                    s.verticalOffset = 0.0040 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.56, -0.48)
+                } else if u < 0.65 {
+                    let k = (u - 0.28) / 0.37
+                    s.headTiltOffset = (0.062 * (1.0 - k) - 0.028 * k) * env
+                    s.verticalOffset = -0.0054 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.56 * (1.0 - k) + 0.18 * k, -0.48 * (1.0 - k) + 0.26 * k)
+                } else {
+                    let k = (u - 0.65) / 0.35
+                    s.headTiltOffset = -0.014 * env
+                    s.verticalOffset = 0.0028 * abs(sin(k * Float.pi * 2.0)) * env
+                    s.lookOverride = SIMD2<Float>(0.18, 0.26)
+                }
+                s.tailAmpBoost = 0.065 * env
+                s.tailSpeedBoost = 0.75 * env
+
+            case .subagentRecall:
+                let wave = sin(u * Float.pi)
+                s.headTiltOffset = (-0.044 * cos(u * Float.pi) + 0.012) * env
+                s.verticalOffset = -0.0040 * wave
+                s.lookOverride = SIMD2<Float>(0.52, -0.44)
+                s.tailAmpBoost = 0.055 * env
+                s.tailSpeedBoost = 0.65 * env
+
+            case .holoGlitchStartle:
+                if u < 0.26 {
+                    let k = u / 0.26
+                    let tremor = sin(elapsed * 38.0) * 0.014 * exp(-elapsed * 5.2)
+                    s.headTiltOffset = -0.058 * sin(k * Float.pi * 0.5) + tremor
+                    s.verticalOffset = -0.0048 * sin(k * Float.pi)
+                } else {
+                    s.headTiltOffset = -0.036 * env
+                    s.verticalOffset = 0.0028 * env
+                }
+                s.lookOverride = SIMD2<Float>(0.16, 0.32)
+                s.tailAmpBoost = 0.070 * env
+                s.tailSpeedBoost = 0.90 * env
+
+            case .holoVictoryCheer:
+                let hops = abs(sin(u * Float.pi * 2.0))
+                s.headTiltOffset = sin(u * Float.pi * 2.0) * 0.050 * env
+                s.verticalOffset = -0.0056 * hops * env
+                s.lookOverride = SIMD2<Float>(sin(u * Float.pi * 2.0) * 0.24, -0.20)
+                s.tailAmpBoost = 0.085 * env
+                s.tailSpeedBoost = 1.05 * env
+
+            case .drinkRefillSavor:
+                if u < 0.34 {
+                    let k = u / 0.34
+                    let sk = k * k * (3.0 - 2.0 * k)
+                    s.headTiltOffset = 0.066 * sk
+                    s.verticalOffset = 0.0045 * sk
+                    s.lookOverride = SIMD2<Float>(0.80, 0.44)
+                } else if u < 0.78 {
+                    let k = (u - 0.34) / 0.44
+                    s.headTiltOffset = 0.048 + sin(k * Float.pi * 2.0) * 0.026
+                    s.verticalOffset = 0.0036 + sin(k * Float.pi * 2.0) * 0.0014
+                    s.lookOverride = SIMD2<Float>(0.74, 0.38)
+                } else {
+                    let k = (u - 0.78) / 0.22
+                    s.headTiltOffset = 0.048 * (1.0 - k)
+                    s.verticalOffset = -0.0034 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.74 * (1.0 - k), 0.38 * (1.0 - k))
+                }
+                s.tailAmpBoost = 0.040 * env
+                s.tailSpeedBoost = -0.22 * env
+
+            case .dropReceivedInspect:
+                if u < 0.28 {
+                    let k = u / 0.28
+                    s.headTiltOffset = 0.018 * sin(k * Float.pi)
+                    s.verticalOffset = 0.0055 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.16, 0.30)
+                } else {
+                    let k = (u - 0.28) / 0.72
+                    s.headTiltOffset = -0.054 * sin(k * Float.pi * 2.0) * env
+                    s.verticalOffset = -0.0014 * env
+                    s.lookOverride = SIMD2<Float>(0.14 + sin(k * Float.pi * 2.0) * 0.40, 0.26)
+                }
+                s.tailAmpBoost = 0.055 * env
+                s.tailSpeedBoost = 0.60 * env
+
+            case .dropMagicPurify:
+                let kLift = max(0.0, (u - 0.30) / 0.70)
+                s.headTiltOffset = sin(u * Float.pi * 2.0) * 0.046 * env
+                s.verticalOffset = (u < 0.30) ? (0.0034 * abs(sin(u / 0.30 * Float.pi * 2.0))) : (-0.0054 * sin(kLift * Float.pi))
+                s.lookOverride = SIMD2<Float>(0.16, 0.22 - kLift * 0.36)
+                s.tailAmpBoost = 0.075 * env
+                s.tailSpeedBoost = 0.88 * env
+
+            case .dropMagicLaunch:
+                s.headTiltOffset = 0.054 * sin(u * Float.pi) * env
+                s.verticalOffset = -0.0058 * sin(u * Float.pi)
+                s.lookOverride = SIMD2<Float>(0.18, 0.24 - 0.86 * sin(min(1.0, u * 1.35) * Float.pi * 0.5))
+                s.tailAmpBoost = 0.070 * env
+                s.tailSpeedBoost = 0.90 * env
+
+            case .gitCommitCelebrate:
+                if u < 0.16 {
+                    let k = u / 0.16
+                    s.headTiltOffset = -0.024 * sin(k * Float.pi)
+                    s.verticalOffset = 0.0048 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(-0.22, 0.44)
+                } else if u < 0.74 {
+                    let k = (u - 0.16) / 0.58
+                    s.headTiltOffset = sin(k * Float.pi * 2.0) * 0.058 * env
+                    s.verticalOffset = -0.0064 * abs(sin(k * Float.pi * 2.0))
+                    s.lookOverride = SIMD2<Float>(sin(k * Float.pi * 2.0) * 0.32, -0.58)
+                } else {
+                    let k = (u - 0.74) / 0.26
+                    s.headTiltOffset = 0.036 * (1.0 - k)
+                    s.verticalOffset = -0.0020 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.10 * (1.0 - k), -0.35 * (1.0 - k))
+                }
+                s.tailAmpBoost = 0.095 * env
+                s.tailSpeedBoost = 1.25 * env
+
+            case .backgroundTaskLaunch:
+                if u < 0.22 {
+                    // Dual-key launch crouch press
+                    let k = u / 0.22
+                    s.headTiltOffset = -0.022 * sin(k * Float.pi)
+                    s.verticalOffset = 0.0044 * abs(sin(k * Float.pi * 2.0))
+                    s.lookOverride = SIMD2<Float>(0.12, 0.36)
+                } else if u < 0.68 {
+                    // Buoyant lift-off gaze tracking the ascending orbital sentinel beacon!
+                    let k = (u - 0.22) / 0.46
+                    s.headTiltOffset = 0.056 * sin(k * Float.pi)
+                    s.verticalOffset = -0.0054 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(
+                        0.12 + 0.34 * sin(k * Float.pi * 0.65),
+                        0.34 - 0.88 * sin(min(1.0, k * 1.15) * Float.pi * 0.5)
+                    )
+                } else {
+                    // Reassuring wink & calm radar-watch settle nod
+                    let k = (u - 0.68) / 0.32
+                    s.headTiltOffset = -0.026 * sin(k * Float.pi)
+                    s.verticalOffset = 0.0028 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.24 * (1.0 - k) + 0.16 * k, -0.25 * (1.0 - k) + 0.26 * k)
+                }
+                s.tailAmpBoost = 0.078 * env
+                s.tailSpeedBoost = 0.95 * env
+            }
+            return s
         }
 
         func receiveDirectKeyTap(hand: TapHand, intensity: Float = 1.0) {
@@ -607,11 +1031,17 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             encoder.setFragmentSamplerState(samplerState, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tailVerts.count)
 
-            // PASS 2 (Front Layer): Crisp Single-Pose + Blink-Bridge Single-Face Rig + 3D Hologram + Latte Steam
+            // PASS 2 (Front Layer): Crisp Single-Pose + Blink-Bridge Single-Face Rig + 5-State 3D Hologram + Wisps + Circadian Mug
+            let w0 = wispSlots.count > 0 ? wispSlots[0] : nil
+            let w1 = wispSlots.count > 1 ? wispSlots[1] : nil
+            let w2 = wispSlots.count > 2 ? wispSlots[2] : nil
+            let successNorm: Float = holoSuccessRemaining > 0 ? smoothstep(0.0, 0.25, min(1.0, holoSuccessRemaining)) : (holoMode == .emeraldSuccess ? 1.0 : 0.0)
+            let glitchNorm: Float = holoGlitchRemaining > 0 ? smoothstep(0.0, 0.20, min(1.0, holoGlitchRemaining)) : (holoMode == .amberGlitch ? 1.0 : 0.0)
+
             var uniforms = CharacterUniforms(
                 time: elapsedTime,
                 headTiltAngle: headAnglePos,
-                bodyPressY: pressPosY + switchNodOffset - emotionHeadLiftPos,
+                bodyPressY: pressPosY + switchNodOffset + signatureVerticalOffsetPos - emotionHeadLiftPos,
                 shoulderBreathY: breathLift,
                 ahogeWhipY: ahogeWhipPosY,
                 lookX: lookPos.x,
@@ -623,7 +1053,11 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 earTwitchR: earPosR,
                 keyGlow: keyGlow,
                 holoOpen: holoOpenPos,
-                holoVariant: holoVariantBlend,
+                holoFileWeight: holoFileBlend,
+                holoAnalysisWeight: holoAnalysisBlend,
+                holoTerminalWeight: holoTerminalBlend,
+                holoSuccessFlash: successNorm,
+                holoGlitchAlert: glitchNorm,
                 faceOverlayActive: faceOverlayActive,
                 eyeScaleL: eyeScaleL,
                 eyeScaleR: eyeScaleR,
@@ -631,7 +1065,22 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 mouthScaleY: finalMouthScale,
                 cheekWarmth: cheekWarmthPos,
                 isLeftClosedPlate: committedFace.isLeftEyeClosed ? 1.0 : 0.0,
-                isRightClosedPlate: committedFace.isRightEyeClosed ? 1.0 : 0.0
+                isRightClosedPlate: committedFace.isRightEyeClosed ? 1.0 : 0.0,
+                nightAmbient: nightAmbientPos,
+                drinkFillLevel: drinkFillPos,
+                chamomileTeaBlend: chamomileBlendPos,
+                wisp0X: w0?.currentPos.x ?? 0,
+                wisp0Y: w0?.currentPos.y ?? 0,
+                wisp0Alpha: w0?.alpha ?? 0,
+                wisp0Kind: Float(w0?.kind.rawValue ?? 0),
+                wisp1X: w1?.currentPos.x ?? 0,
+                wisp1Y: w1?.currentPos.y ?? 0,
+                wisp1Alpha: w1?.alpha ?? 0,
+                wisp1Kind: Float(w1?.kind.rawValue ?? 0),
+                wisp2X: w2?.currentPos.x ?? 0,
+                wisp2Y: w2?.currentPos.y ?? 0,
+                wisp2Alpha: w2?.alpha ?? 0,
+                wisp2Kind: Float(w2?.kind.rawValue ?? 0)
             )
 
             encoder.setRenderPipelineState(charPipeline)
@@ -736,21 +1185,232 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             } else {
                 typingGroove = max(0.0, typingGroove - dt * 1.1)
-                if aiMode == .none && holoOpenPos < 0.005 && keyGlow < 0.02 && typingGroove < 0.01
+                if aiMode == .none && holoOpenPos < 0.005 && keyGlow < 0.02 && typingGroove < 0.01 && musicGrooveBlend < 0.01
+                    && wispSlots.isEmpty && activeSignatureMotion == nil && dropHoverBlend < 0.01
                     && !isFacialRigAnimating() && view.preferredFramesPerSecond != 36 {
                     view.preferredFramesPerSecond = 36
                 }
             }
 
-            // Smooth spring unfold/collapse for floating holographic screen (`~0.34s` silky projection)
-            let targetHoloOpen: Float = (holoMode == .hidden) ? 0.0 : 1.0
+            // Smooth drop-hover anticipation blend & music-box pianist sway decay
+            let targetDropHover: Float = isDropHovering ? 1.0 : 0.0
+            dropHoverBlend += (targetDropHover - dropHoverBlend) * min(1.0, dt * 6.0)
+            if musicBoxSwayHold > 0 {
+                musicBoxSwayHold = max(0, musicBoxSwayHold - dt)
+            } else {
+                musicBoxSwayPos *= exp(-dt * 4.5)
+            }
+
+            // Step Dedicated Signature Motion Choreography Timeline & One-Shot Beats
+            var sigSample = SignatureMotionSample()
+            if let motion = activeSignatureMotion {
+                signatureElapsed += dt
+                let dur = motion.duration
+                let u = simd_clamp(signatureElapsed / dur, 0.0, 1.0)
+                sigSample = Self.evaluateSignatureMotion(motion, elapsed: signatureElapsed)
+
+                switch motion {
+                case .subagentSummon:
+                    if signatureBeatStage == 0 && u >= 0.26 {
+                        signatureBeatStage = 1
+                        receiveEarFlutter(.right)
+                        receiveFlashExpression(.starryAwe, duration: 1.55)
+                        ahogeWhipVelY = min(0.14, ahogeWhipVelY + 0.09)
+                    }
+                case .subagentRecall:
+                    if signatureBeatStage == 0 && u >= 0.40 {
+                        signatureBeatStage = 1
+                        receiveEarFlutter(.both)
+                        receiveFlashExpression(.playfulWink, duration: 1.45)
+                    }
+                case .holoGlitchStartle:
+                    if signatureBeatStage == 0 {
+                        signatureBeatStage = 1
+                        receiveEarFlutter(.both)
+                        receiveFlashExpression(.pout, duration: 1.65)
+                    }
+                case .holoVictoryCheer:
+                    if signatureBeatStage == 0 {
+                        signatureBeatStage = 1
+                        receiveEarFlutter(.left)
+                        receiveFlashExpression(.happySmile, duration: 1.1)
+                    } else if signatureBeatStage == 1 && u >= 0.50 {
+                        signatureBeatStage = 2
+                        receiveEarFlutter(.right)
+                        receiveFlashExpression(.starryAwe, duration: 1.5)
+                    }
+                case .drinkRefillSavor:
+                    if signatureBeatStage == 0 && u >= 0.30 {
+                        signatureBeatStage = 1
+                        receiveFlashExpression(.cozyPeace, duration: 0.95)
+                    } else if signatureBeatStage == 1 && u >= 0.78 {
+                        signatureBeatStage = 2
+                        receiveFlashExpression(.happySmile, duration: 1.5)
+                        receiveEarFlutter(.both)
+                    }
+                case .dropReceivedInspect:
+                    if signatureBeatStage == 0 && u >= 0.04 {
+                        signatureBeatStage = 1
+                        receiveEarFlutter(.both)
+                        receiveFlashExpression(.curiousFocus, duration: 2.0)
+                    }
+                case .dropMagicPurify:
+                    if signatureBeatStage == 0 && u >= 0.05 {
+                        signatureBeatStage = 1
+                        receiveDirectKeyTap(hand: .left, intensity: 0.90)
+                    } else if signatureBeatStage == 1 && u >= 0.25 {
+                        signatureBeatStage = 2
+                        receiveDirectKeyTap(hand: .right, intensity: 1.05)
+                        receiveEarFlutter(.both)
+                        receiveFlashExpression(.starryAwe, duration: 1.8)
+                    }
+                case .dropMagicLaunch:
+                    if signatureBeatStage == 0 && u >= 0.06 {
+                        signatureBeatStage = 1
+                        receiveDirectKeyTap(hand: .right, intensity: 1.12)
+                        receiveEarFlutter(.right)
+                    } else if signatureBeatStage == 1 && u >= 0.34 {
+                        signatureBeatStage = 2
+                        receiveFlashExpression(.playfulWink, duration: 1.9)
+                    }
+                case .gitCommitCelebrate:
+                    if signatureBeatStage == 0 && u >= 0.02 {
+                        signatureBeatStage = 1
+                        receiveDirectKeyTap(hand: .left, intensity: 1.22)
+                    } else if signatureBeatStage == 1 && u >= 0.18 {
+                        signatureBeatStage = 2
+                        receiveEarFlutter(.both)
+                        receiveFlashExpression(.starryAwe, duration: 1.45)
+                        ahogeWhipVelY = min(0.16, ahogeWhipVelY + 0.11)
+                    } else if signatureBeatStage == 2 && u >= 0.48 {
+                        signatureBeatStage = 3
+                        receiveEarFlutter(.both)
+                    } else if signatureBeatStage == 3 && u >= 0.72 {
+                        signatureBeatStage = 4
+                        receiveFlashExpression(.playfulWink, duration: 1.85)
+                    }
+                case .backgroundTaskLaunch:
+                    if signatureBeatStage == 0 && u >= 0.03 {
+                        signatureBeatStage = 1
+                        receiveDirectKeyTap(hand: .left, intensity: 0.95)
+                    } else if signatureBeatStage == 1 && u >= 0.14 {
+                        signatureBeatStage = 2
+                        receiveDirectKeyTap(hand: .right, intensity: 1.08)
+                    } else if signatureBeatStage == 2 && u >= 0.25 {
+                        signatureBeatStage = 3
+                        receiveEarFlutter(.both)
+                        receiveFlashExpression(.starryAwe, duration: 1.15)
+                        ahogeWhipVelY = min(0.15, ahogeWhipVelY + 0.10)
+                    } else if signatureBeatStage == 3 && u >= 0.68 {
+                        signatureBeatStage = 4
+                        receiveEarFlutter(.right)
+                        receiveFlashExpression(.playfulWink, duration: 1.65)
+                    }
+                }
+
+                if signatureElapsed >= dur {
+                    activeSignatureMotion = nil
+                    signatureElapsed = 0
+                    signatureBeatStage = 0
+                }
+            }
+            let targetSigVertical = sigSample.verticalOffset - dropHoverBlend * 0.0024
+            signatureVerticalOffsetPos += (targetSigVertical - signatureVerticalOffsetPos) * min(1.0, dt * 16.0)
+
+            // Enhanced 4-beat bar phrasing for external music groove (~102 BPM)
+            let targetMusicBlend: Float = (isMusicGrooving && aiMode == .none && typingGroove < 0.15 && activeSignatureMotion == nil) ? 1.0 : 0.0
+            musicGrooveBlend += (targetMusicBlend - musicGrooveBlend) * min(1.0, dt * 1.6)
+            if musicGrooveBlend > 0.25 {
+                musicBeatEarCountdown -= dt
+                if musicBeatEarCountdown <= 0 {
+                    musicBeatEarCountdown = 0.59 // Every quarter-note beat at ~102 BPM!
+                    musicBarCounter = (musicBarCounter + 1) % 8
+                    if musicBarCounter % 2 == 1 {
+                        // Beats 2 & 4: subtle alternating ear bounce!
+                        let side: EarFlutterSide = (musicBarCounter % 4 == 1) ? .left : .right
+                        switch side {
+                        case .left: earVelL = min(6.2, earVelL + 3.4 * musicGrooveBlend)
+                        case .right: earVelR = min(6.2, earVelR + 3.4 * musicGrooveBlend)
+                        case .both: break
+                        }
+                    }
+                    if musicBarCounter == 6 && flashExpressionRemaining <= 0 && idleMicroExpressionRemaining <= 0 {
+                        // Every 2 bars: blissful happy squint vibing to the music!
+                        idleMicroExpression = Bool.random() ? .happySmile : .cozyPeace
+                        idleMicroExpressionRemaining = 1.65
+                    }
+                }
+            }
+
+            if holoSuccessRemaining > 0 {
+                holoSuccessRemaining = max(0, holoSuccessRemaining - dt)
+            }
+            if holoGlitchRemaining > 0 {
+                holoGlitchRemaining = max(0, holoGlitchRemaining - dt)
+            }
+
+            // Smooth spring unfold/collapse for floating holographic screen (`~0.34s` silky projection; stays open during transient victory/glitch flash!)
+            let shouldHoloBeOpen = (holoMode != .hidden) || (holoSuccessRemaining > 0.05) || (holoGlitchRemaining > 0.05)
+            let targetHoloOpen: Float = shouldHoloBeOpen ? 1.0 : 0.0
             let holoAccel = (targetHoloOpen - holoOpenPos) * 56.0 - holoOpenVel * 14.5
             holoOpenVel += holoAccel * dt
             holoOpenPos = simd_clamp(holoOpenPos + holoOpenVel * dt, 0.0, 1.02)
 
-            if holoMode != .hidden {
-                let targetVariant: Float = (holoMode == .deepAnalysis) ? 1.0 : 0.0
-                holoVariantBlend += (targetVariant - holoVariantBlend) * min(1.0, dt * 6.0)
+            if shouldHoloBeOpen {
+                let wantFile: Float = (holoMode == .fileInspector) ? 1.0 : 0.0
+                let wantAna: Float = (holoMode == .deepAnalysis) ? 1.0 : 0.0
+                let wantTerm: Float = (holoMode == .terminalMatrix || holoMode == .emeraldSuccess || holoMode == .amberGlitch
+                    || (holoMode == .hidden && (holoSuccessRemaining > 0 || holoGlitchRemaining > 0))) ? 1.0 : 0.0
+                let rate = min(1.0, dt * 6.5)
+                holoFileBlend += (wantFile - holoFileBlend) * rate
+                holoAnalysisBlend += (wantAna - holoAnalysisBlend) * rate
+                holoTerminalBlend += (wantTerm - holoTerminalBlend) * rate
+            }
+
+            // Smooth circadian lighting & living drink level interpolation
+            nightAmbientPos += (targetNightAmbient - nightAmbientPos) * min(1.0, dt * 1.8)
+            drinkFillPos += (targetDrinkFill - drinkFillPos) * min(1.0, dt * 3.5)
+            chamomileBlendPos += (targetChamomileBlend - chamomileBlendPos) * min(1.0, dt * 1.8)
+
+            // Step Multi-Agent Cat-Star Wisps (3D Lissajous orbit around holo-screen & swift arc-back into hairclip!)
+            if !wispSlots.isEmpty {
+                let orbitCenter = SIMD2<Float>(0.562, holoOpenPos > 0.25 ? 0.612 : 0.565)
+                var idx = 0
+                while idx < wispSlots.count {
+                    var slot = wispSlots[idx]
+                    let theta = elapsedTime * 1.85 + slot.phaseOffset
+                    let orbitPos = SIMD2<Float>(
+                        orbitCenter.x + cos(theta) * 0.235,
+                        orbitCenter.y + sin(theta * 1.5) * 0.088 - cos(theta) * 0.032
+                    )
+                    if slot.recalling {
+                        slot.recallProgress = min(1.0, slot.recallProgress + dt / 0.40)
+                        let u = smoothstep(0.0, 1.0, slot.recallProgress)
+                        let arcLift = sin(Float.pi * u) * 0.075
+                        var p = slot.lastOrbitPos * (1.0 - u) + Self.hairclipAnchor * u
+                        p.y -= arcLift
+                        slot.currentPos = p
+                        slot.alpha = sin(Float.pi * (0.5 * (1.0 - u) + 0.15))
+                        if slot.recallProgress >= 1.0 {
+                            receiveEarFlutter(.right)
+                            wispSlots.remove(at: idx)
+                            continue
+                        }
+                    } else {
+                        slot.spawnProgress = min(1.0, slot.spawnProgress + dt / 0.46)
+                        let u = smoothstep(0.0, 1.0, slot.spawnProgress)
+                        let arcLift = sin(Float.pi * u) * 0.055
+                        var p = Self.hairclipAnchor * (1.0 - u) + orbitPos * u
+                        p.y -= arcLift
+                        slot.currentPos = p
+                        slot.lastOrbitPos = orbitPos
+                        // Gentle depth shimmer (brighter in front half of orbit `sin(theta) > 0`)
+                        let depthGlow: Float = 0.84 + 0.16 * sin(theta)
+                        slot.alpha = u * depthGlow
+                    }
+                    wispSlots[idx] = slot
+                    idx += 1
+                }
             }
 
             // Track whether the user is actively moving the mouse
@@ -809,10 +1469,11 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             }
 
-            // 1. Living Breathing Cycle (~4.6s period, gentle asymmetric inhale/exhale)
+            // 1. Living Breathing Cycle (~4.6s period, gentle asymmetric inhale/exhale + optional 102 BPM music groove bob)
             let rawBreath = 0.5 - 0.5 * cos(elapsedTime * 1.36)
             let breathWave = pow(rawBreath, 1.15)
-            let shoulderBreathLift: Float = breathWave * 0.0028
+            let musicDownbeat = (0.5 - 0.5 * cos(elapsedTime * 5.34)) * 0.0018 * musicGrooveBlend
+            let shoulderBreathLift: Float = breathWave * 0.0028 + musicDownbeat
 
             // Smooth thermal blush & emotional head lift
             let targetBlush = activeFace.targetCheekWarmth
@@ -823,7 +1484,14 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
             // 2. Smooth Over-Damped Gaze Target (`ω = 3.2`, critically damped -> silky slow eye motion!)
             var targetLook = SIMD2<Float>(0, 0)
-            if let explicitLook = aiCustomLook, aiMode != .none {
+            if let sigLook = sigSample.lookOverride {
+                targetLook = SIMD2<Float>(
+                    simd_clamp(sigLook.x, -1.0, 1.0),
+                    simd_clamp(sigLook.y, -1.0, 1.0)
+                )
+            } else if dropHoverBlend > 0.25 {
+                targetLook = SIMD2<Float>(0.18 + sin(elapsedTime * 3.0) * 0.12, 0.24)
+            } else if let explicitLook = aiCustomLook, aiMode != .none {
                 targetLook = SIMD2<Float>(
                     simd_clamp(explicitLook.x, -1.0, 1.0),
                     simd_clamp(explicitLook.y, -1.0, 1.0)
@@ -901,11 +1569,13 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     case .softLeftDaydream: soulBias = -0.036
                     case .softRightDaydream: soulBias = 0.034
                     }
-                    baseDesiredTilt = soulBias + sin(elapsedTime * 0.62) * 0.013
+                    let musicHeadSway = sin(elapsedTime * 2.67) * 0.028 * musicGrooveBlend
+                    baseDesiredTilt = soulBias + sin(elapsedTime * 0.62) * 0.013 * (1.0 - musicGrooveBlend * 0.6) + musicHeadSway
                 }
             }
             let breathTilt = (breathWave - 0.5) * 0.006
-            let desiredTotalTilt = baseDesiredTilt + emotionTiltBias + breathTilt + lookPos.x * 0.028 + pokeTiltPos + targetHandLean
+            let dropHoverTilt = (-0.032 + sin(elapsedTime * 3.8) * 0.012) * dropHoverBlend
+            let desiredTotalTilt = baseDesiredTilt + emotionTiltBias + breathTilt + lookPos.x * 0.028 + pokeTiltPos + targetHandLean + musicBoxSwayPos + dropHoverTilt + sigSample.headTiltOffset
             let tiltAccel = (desiredTotalTilt - headAnglePos) * 18.0 - headAngleVel * 8.4
             headAngleVel += tiltAccel * dt
             headAnglePos += headAngleVel * dt
@@ -951,13 +1621,15 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
             keyGlow *= exp(-dt * 7.5)
 
-            // 8. Hypnotic, Unhurried Cat-Tail S-Wave (`1.18 rad/s` calm idle -> `2.05 rad/s` happy groove!)
+            // 8. Hypnotic, Unhurried Cat-Tail S-Wave (`1.18 rad/s` calm idle -> expressive celebration / music / anticipation!)
             let aiTailBoost: Float = (aiMode == .codingSprint) ? 0.055 : (aiMode != .none ? 0.035 : 0.0)
-            let targetTailAmp: Float = min(0.24, 0.155 + max(typingGroove * 0.065, aiTailBoost))
-            tailAmp += (targetTailAmp - tailAmp) * min(1.0, dt * 2.5)
+            let extraAmpBoost = max(max(musicGrooveBlend * 0.050, dropHoverBlend * 0.065), sigSample.tailAmpBoost)
+            let targetTailAmp: Float = min(0.27, 0.155 + max(max(typingGroove * 0.065, aiTailBoost), extraAmpBoost))
+            tailAmp += (targetTailAmp - tailAmp) * min(1.0, dt * 2.8)
 
             let aiSpeedBoost: Float = ((aiMode == .codingSprint) ? 0.82 : (aiMode != .none ? 0.45 : 0.0)) * aiTailMoodSpeed
-            let tailSpeed: Float = 1.18 + max(typingGroove * 0.92, aiSpeedBoost)
+            let extraSpeedBoost = max(musicGrooveBlend * 0.54, dropHoverBlend * 0.95)
+            let tailSpeed: Float = max(0.75, 1.18 + max(max(typingGroove * 0.92, aiSpeedBoost), extraSpeedBoost) + sigSample.tailSpeedBoost)
             tailPhase += dt * tailSpeed
 
             // 9. Relaxed Natural Blink (~0.24s soft eyelid closure)
@@ -1131,7 +1803,11 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float earTwitchR;
             float keyGlow;
             float holoOpen;
-            float holoVariant;
+            float holoFileWeight;
+            float holoAnalysisWeight;
+            float holoTerminalWeight;
+            float holoSuccessFlash;
+            float holoGlitchAlert;
             float faceOverlayActive;
             float eyeScaleL;
             float eyeScaleR;
@@ -1140,6 +1816,21 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float cheekWarmth;
             float isLeftClosedPlate;
             float isRightClosedPlate;
+            float nightAmbient;
+            float drinkFillLevel;
+            float chamomileTeaBlend;
+            float wisp0X;
+            float wisp0Y;
+            float wisp0Alpha;
+            float wisp0Kind;
+            float wisp1X;
+            float wisp1Y;
+            float wisp1Alpha;
+            float wisp1Kind;
+            float wisp2X;
+            float wisp2Y;
+            float wisp2Alpha;
+            float wisp2Kind;
         };
 
         // --- PASS 1: 18-Bone Constant-Length Skeletal Cat Tail ---
@@ -1195,6 +1886,41 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float2 a = abs(p) / max(r, 0.0001);
             float star = 1.0 - saturate(pow(a.x, 0.58) + pow(a.y, 0.58));
             return smoothstep(0.0, 0.35, star);
+        }
+
+        inline float4 compositeCatStarWisp(float4 baseCol, float2 uv, float2 pos, float alpha, float kind, float time) {
+            if (alpha <= 0.004) { return baseCol; }
+            float2 d = uv - pos;
+            if (abs(d.x) > 0.075 || abs(d.y) > 0.075) { return baseCol; }
+
+            float3 tint;
+            if (kind < 0.5) {
+                tint = float3(0.38, 0.94, 1.00); // researchCyan
+            } else if (kind < 1.5) {
+                tint = float3(1.00, 0.80, 0.36); // browserAmber
+            } else if (kind < 2.5) {
+                tint = float3(0.98, 0.58, 0.92); // creativePink
+            } else {
+                tint = float3(0.78, 0.64, 1.00); // generalViolet
+            }
+
+            float pulse = 0.92 + 0.08 * sin(time * 5.2 + kind * 1.9);
+            float dist = length(d);
+
+            // 1. Soft spirit halo & trailing stardust wake
+            float halo = exp(-dist * 58.0) * 0.52;
+            float2 earL = d - float2(-0.011, -0.014);
+            float2 earR = d - float2( 0.011, -0.014);
+            // Twin tiny cat-ear triangles perched on top of the spirit orb!
+            float inEarL = smoothstep(0.010, 0.002, length(earL * float2(1.35, 0.95)) + max(0.0, earL.y * 0.45));
+            float inEarR = smoothstep(0.010, 0.002, length(earR * float2(1.35, 0.95)) + max(0.0, earR.y * 0.45));
+            float bodyOrb = smoothstep(0.0175 * pulse, 0.007, dist);
+            float coreStar = fourPointStarMask(d, 0.019 * pulse);
+
+            float wAlpha = saturate((halo + max(inEarL, inEarR) * 0.72 + bodyOrb * 0.55 + coreStar * 0.85) * alpha);
+            if (wAlpha <= 0.001) { return baseCol; }
+            float3 wRGB = mix(tint, float3(1.0, 0.99, 1.0), saturate(coreStar * 0.82 + bodyOrb * 0.35)) * wAlpha;
+            return float4(wRGB + baseCol.rgb * (1.0 - wAlpha), wAlpha + baseCol.a * (1.0 - wAlpha));
         }
 
         fragment float4 live2dFragment(
@@ -1360,7 +2086,38 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 float3 keyBounceLight = float3(0.80, 0.66, 1.0) * (u.keyGlow * bounceGlowZone * 0.16);
 
                 float holoFaceMask = radialMask(sampleUV, float2(0.552, 0.505), float2(0.23, 0.16));
-                float3 holoFaceLight = float3(0.56, 0.88, 1.0) * (saturate(u.holoOpen) * holoFaceMask * 0.13);
+                float3 holoCastTint = mix(
+                    mix(float3(0.56, 0.88, 1.0), float3(0.36, 0.98, 0.76), saturate(u.holoSuccessFlash)),
+                    float3(1.0, 0.60, 0.30),
+                    saturate(u.holoGlitchAlert)
+                );
+                float3 holoFaceLight = holoCastTint * (saturate(u.holoOpen) * holoFaceMask * 0.135);
+
+                // Circadian Late-Night Desk-Lamp Rim + Cool Moonlit Contour & Living Mug Liquid Level / Chamomile Tea
+                if (u.nightAmbient > 0.005) {
+                    float moonShadow = radialMask(sampleUV, float2(0.32, 0.28), float2(0.42, 0.36));
+                    baseCol.rgb = mix(baseCol.rgb, baseCol.rgb * float3(0.89, 0.91, 1.04), moonShadow * u.nightAmbient * 0.42);
+                    float deskLampZone = radialMask(sampleUV, float2(0.72, 0.75), float2(0.45, 0.38));
+                    sheenTint += float3(1.00, 0.78, 0.44) * (deskLampZone * u.nightAmbient * 0.145);
+                }
+
+                // Living Drink Prop inside Mug Top Oval `center = (0.8672, 0.7867), radii = (0.052, 0.021)`
+                float mugOval = radialMask(sampleUV, float2(0.8672, 0.7867), float2(0.0525, 0.0215));
+                if (mugOval > 0.01) {
+                    // As drink is sipped (`drinkFillLevel: 1.0 -> 0.25`), reveal warm inner ceramic wall shadow along upper rim
+                    float sippedAmount = saturate(1.0 - u.drinkFillLevel);
+                    float rimDropY = 0.766 + sippedAmount * 0.019;
+                    float exposedInnerWall = smoothstep(rimDropY + 0.005, rimDropY - 0.003, sampleUV.y) * smoothstep(0.0, 0.25, mugOval);
+                    baseCol.rgb = mix(baseCol.rgb, float3(0.76, 0.70, 0.85) * baseCol.a, exposedInnerWall * sippedAmount * 0.62);
+
+                    // After midnight (`chamomileTeaBlend > 0`), warm espresso latte morphs into golden chamomile starlight tea!
+                    if (u.chamomileTeaBlend > 0.01) {
+                        float teaSurface = (1.0 - exposedInnerWall * sippedAmount) * smoothstep(0.05, 0.55, mugOval);
+                        float teaRipple = 0.92 + 0.08 * sin(u.time * 2.1 + sampleUV.x * 90.0);
+                        float3 teaGold = float3(0.97, 0.78, 0.35) * teaRipple * baseCol.a;
+                        baseCol.rgb = mix(baseCol.rgb, teaGold, teaSurface * u.chamomileTeaBlend * 0.56);
+                    }
+                }
 
                 baseCol.rgb = min(baseCol.rgb + (sheenTint + eyeGlint + keyBounceLight + holoFaceLight) * baseCol.a, float3(baseCol.a));
             } else {
@@ -1378,7 +2135,11 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 float2 relS = uv - screenCenter;
 
                 float depthScaleY = max(0.75, 1.0 - 0.355 * relS.x);
-                float2 ortho = float2(relS.x, (relS.y + 0.172 * relS.x) / depthScaleY);
+                float glitchBand = floor((relS.y + 0.08) * 95.0 + u.time * 18.0);
+                float glitchJitter = (u.holoGlitchAlert > 0.01)
+                    ? (sin(glitchBand * 19.7) * step(0.72, fract(sin(glitchBand * 43.1 + u.time * 9.0) * 157.3)) * 0.011 * u.holoGlitchAlert)
+                    : 0.0;
+                float2 ortho = float2(relS.x + glitchJitter, (relS.y + 0.172 * relS.x) / depthScaleY);
 
                 // Two-stage unfold: crisp isometric beam first (`0..0.36`), then smooth vertical glass expansion (`0.22..1.0`)
                 float widthOpen = smoothstep(0.0, 0.36, open);
@@ -1417,9 +2178,17 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     // Normalized local 3D screen coordinates `p in [-1, 1] x [-1, 1]`
                     float2 p = ortho / max(halfSize, float2(0.001));
 
-                    // 1. Clear Airy Pearl-Aqua & Lavender Glass Body (`alpha ~ 0.20` so she remains crystal-clear behind it!)
-                    float3 glassTop = float3(0.62, 0.92, 1.00);
-                    float3 glassBot = float3(0.75, 0.66, 1.00);
+                    // 1. Clear Airy Pearl-Aqua & Lavender Glass Body (morphs to Emerald on success or Amber on glitch alert!)
+                    float3 glassTop = mix(
+                        mix(float3(0.62, 0.92, 1.00), float3(0.36, 0.98, 0.78), saturate(u.holoSuccessFlash)),
+                        float3(1.00, 0.64, 0.32),
+                        saturate(u.holoGlitchAlert)
+                    );
+                    float3 glassBot = mix(
+                        mix(float3(0.75, 0.66, 1.00), float3(0.24, 0.82, 0.74), saturate(u.holoSuccessFlash)),
+                        float3(0.95, 0.38, 0.36),
+                        saturate(u.holoGlitchAlert)
+                    );
                     float3 glassTint = mix(glassTop, glassBot, saturate(p.y * 0.5 + 0.5));
                     float diagSheen = pow(saturate(1.0 - abs((p.x * 0.60 + p.y * 0.55) - sin(u.time * 0.50) * 0.45)), 5.0);
                     float glassAlpha = (0.19 + diagSheen * 0.08) * open;
@@ -1461,7 +2230,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                         float2 gazeFocus = float2(clamp((u.lookX - 0.16) * 1.35, -0.74, 0.74), sin(u.time * 0.95) * 0.36);
 
                         // --- Mode A (`fileInspector`): Scrolling Code Lines + Eye-Coupled Reading Spotlight ---
-                        float fileWeight = (1.0 - u.holoVariant) * contentFade;
+                        float fileWeight = u.holoFileWeight * contentFade;
                         if (fileWeight > 0.01 && p.y > -0.54 && p.y < 0.84 && abs(p.x) < 0.86) {
                             float scrollY = (p.y + 0.50) * 4.5 + u.time * 0.50;
                             float rowIdx = floor(scrollY);
@@ -1495,7 +2264,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                         }
 
                         // --- Mode B (`deepAnalysis`): Centered Star-Prism Reticle + Symmetric Spectrum Bars ---
-                        float anaWeight = u.holoVariant * contentFade;
+                        float anaWeight = u.holoAnalysisWeight * contentFade;
                         if (anaWeight > 0.01 && p.y > -0.54 && p.y < 0.84) {
                             float2 orbP = (p - float2(0.42, 0.16)) * float2(2.4, 1.0);
                             float orbDist = length(orbP);
@@ -1514,6 +2283,48 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                                 accumRGB += ((b % 2 == 0) ? float3(0.70, 0.94, 1.0) : float3(0.85, 0.75, 1.0)) * barA;
                                 accumA = saturate(accumA + barA * 0.42);
                             }
+                        }
+
+                        // --- Mode C (`terminalMatrix`): Live Oscilloscope Pulse Wave + Vertical Build Matrix Bars ---
+                        float termWeight = u.holoTerminalWeight * contentFade;
+                        if (termWeight > 0.01 && p.y > -0.54 && p.y < 0.84 && abs(p.x) < 0.86) {
+                            float waveFreq = (u.holoGlitchAlert > 0.2) ? 14.0 : 8.5;
+                            float waveY = 0.06 + sin(p.x * waveFreq - u.time * 5.6) * cos(p.x * 2.3 + u.time * 1.7) * (0.28 + 0.12 * u.holoGlitchAlert);
+                            float oscGlow = exp(-abs(p.y - waveY) * 16.0) * 0.56 * termWeight;
+                            float3 oscColor = mix(
+                                mix(float3(0.44, 0.96, 0.92), float3(0.32, 1.00, 0.72), saturate(u.holoSuccessFlash)),
+                                float3(1.00, 0.58, 0.26),
+                                saturate(u.holoGlitchAlert)
+                            );
+                            accumRGB += oscColor * oscGlow;
+                            accumA = saturate(accumA + oscGlow * 0.48);
+
+                            // 6 subtle animated build-matrix columns along bottom half
+                            float colCoord = (p.x + 0.78) / 1.56 * 6.0;
+                            float colIdx = floor(colCoord);
+                            float colFrac = fract(colCoord);
+                            if (colIdx >= 0.0 && colIdx < 6.0) {
+                                float colMask = smoothstep(0.12, 0.24, colFrac) * smoothstep(0.88, 0.76, colFrac);
+                                float barTop = 0.74 - (0.25 + 0.48 * (0.5 + 0.5 * sin(u.time * 3.1 + colIdx * 1.45)));
+                                float inCol = colMask * smoothstep(barTop - 0.04, barTop + 0.04, p.y) * smoothstep(0.82, 0.76, p.y);
+                                float colA = inCol * 0.30 * termWeight;
+                                accumRGB += oscColor * colA;
+                                accumA = saturate(accumA + colA * 0.35);
+                            }
+                        }
+
+                        // Triumphant Emerald Sweep Wave (`holoSuccessFlash`) & Amber Glitch Warning Ripple (`holoGlitchAlert`)
+                        if (u.holoSuccessFlash > 0.01) {
+                            float sweepPos = fract(u.time * 0.85) * 2.4 - 1.2;
+                            float sweepBand = exp(-pow((p.x - p.y * 0.35 - sweepPos) / 0.24, 2.0)) * u.holoSuccessFlash * 0.40;
+                            accumRGB += float3(0.45, 1.00, 0.80) * sweepBand;
+                            accumA = saturate(accumA + sweepBand * 0.35);
+                        }
+                        if (u.holoGlitchAlert > 0.01) {
+                            float ringR = fract(u.time * 1.35) * 1.15;
+                            float ripple = smoothstep(0.09, 0.01, abs(length(p * float2(1.2, 0.85)) - ringR)) * (1.0 - ringR / 1.2) * u.holoGlitchAlert * 0.52;
+                            accumRGB += float3(1.00, 0.54, 0.24) * ripple;
+                            accumA = saturate(accumA + ripple * 0.42);
                         }
                     }
 
@@ -1541,13 +2352,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 float width2  = 0.009 + hNorm * 0.015;
                 float wisp2   = exp(-pow((uv.x - center2) / width2, 2.0)) * (0.62 + 0.38 * cos(scroll2 * 0.6));
 
-                float steamAlpha = saturate((wisp1 * 0.24 + wisp2 * 0.19) * env);
-                float3 steamRGB = float3(1.0, 0.985, 0.995) * steamAlpha;
+                float steamScale = 0.26 + 0.74 * saturate(u.drinkFillLevel);
+                float steamAlpha = saturate((wisp1 * 0.24 + wisp2 * 0.19) * env * steamScale);
+                float3 steamTint = mix(float3(1.0, 0.985, 0.995), float3(1.0, 0.92, 0.70), saturate(u.chamomileTeaBlend * 0.75));
+                float3 steamRGB = steamTint * steamAlpha;
                 baseCol = float4(
                     steamRGB + baseCol.rgb * (1.0 - steamAlpha),
                     steamAlpha + baseCol.a * (1.0 - steamAlpha)
                 );
             }
+
+            // 11. Multi-Agent Cat-Star Wisps Orbiting Around Hakimi's 3D Holographic Workspace
+            baseCol = compositeCatStarWisp(baseCol, uv, float2(u.wisp0X, u.wisp0Y), u.wisp0Alpha, u.wisp0Kind, u.time);
+            baseCol = compositeCatStarWisp(baseCol, uv, float2(u.wisp1X, u.wisp1Y), u.wisp1Alpha, u.wisp1Kind, u.time);
+            baseCol = compositeCatStarWisp(baseCol, uv, float2(u.wisp2X, u.wisp2Y), u.wisp2Alpha, u.wisp2Kind, u.time);
 
             if (baseCol.a < 0.002) {
                 return float4(0.0);

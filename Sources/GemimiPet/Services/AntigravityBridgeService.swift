@@ -8,6 +8,7 @@ public enum AntigravityActivityPhase: Equatable {
     case editingCode(fileName: String?)
     case runningCommand
     case researching(label: String)
+    case backgroundTask(label: String)
 }
 
 public struct AntigravityHookPayload: Decodable {
@@ -22,6 +23,7 @@ public struct AntigravityHookPayload: Decodable {
     public var workspacePaths: [String]?
     public var cwd: String?
     public var modelName: String?
+    public var lastUserInput: String?
     public var toolCall: ToolCallInfo?
     public var error: String?
     public var terminationReason: String?
@@ -30,12 +32,18 @@ public struct AntigravityHookPayload: Decodable {
 
 public enum AnyDecodableValue: Decodable, Equatable {
     case string(String)
+    case bool(Bool)
+    case number(Double)
     case other
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let str = try? container.decode(String.self) {
             self = .string(str)
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
         } else {
             self = .other
         }
@@ -45,6 +53,16 @@ public enum AnyDecodableValue: Decodable, Equatable {
         if case let .string(s) = self { return s }
         return nil
     }
+
+    public var boolValue: Bool? {
+        if case let .bool(b) = self { return b }
+        return nil
+    }
+
+    public var numberValue: Double? {
+        if case let .number(n) = self { return n }
+        return nil
+    }
 }
 
 // MARK: - Antigravity Local Bridge & Global Plugin Installer
@@ -52,7 +70,7 @@ public enum AnyDecodableValue: Decodable, Equatable {
 @MainActor
 public final class AntigravityBridgeService {
     nonisolated public static let pluginDirectoryName = "gemimi-pet"
-    nonisolated public static let currentPluginVersion = "1.2.0"
+    nonisolated public static let currentPluginVersion = "1.3.0"
 
     private weak var state: GameState?
     private weak var brain: GardenerBrain?
@@ -341,7 +359,10 @@ public final class AntigravityBridgeService {
         guard let state, state.save.inputMode.allowsAntigravity else { return }
 
         let sessionID = payload.conversationId ?? "default"
-        let workspaceName = Self.extractWorkspaceName(from: payload)
+        let rawWorkspacePath = Self.extractWorkspacePath(from: payload)
+        state.updateActiveWorkspacePath(rawWorkspacePath)
+        let workspaceName = rawWorkspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
+        let workGoal = Self.summarizeGoalText(payload.lastUserInput, maxLength: 24)
         let eventName = payload.hookEventName ?? ""
 
         switch eventName {
@@ -351,6 +372,7 @@ public final class AntigravityBridgeService {
                 id: sessionID,
                 workspace: workspaceName,
                 phase: .thinking(workspace: workspaceName),
+                workGoal: workGoal,
                 ttl: 60
             )
             state.triggerSpringImpulse(scaleX: 1.04, scaleY: 0.96)
@@ -364,6 +386,7 @@ public final class AntigravityBridgeService {
                 id: sessionID,
                 workspace: workspaceName,
                 phase: .thinking(workspace: workspaceName),
+                workGoal: workGoal,
                 ttl: 120
             )
             if wasIdle {
@@ -380,9 +403,11 @@ public final class AntigravityBridgeService {
                     id: sessionID,
                     workspace: workspaceName,
                     phase: .runningCommand,
+                    workGoal: workGoal,
                     ttl: 90
                 )
-                state.triggerSpringImpulse(scaleX: 0.96, scaleY: 1.05)
+                state.live2dBridge.triggerHoloAlertGlitch(duration: 2.2)
+                state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
                 state.onSoundEvent?(.agyAlert)
                 let shortTool = Self.friendlyToolLabel(toolName)
                 state.say("呜…刚执行的「\(shortTool)」报错啦，留意一下喵！", mood: .cpuOverheat, duration: 4.2)
@@ -390,7 +415,18 @@ public final class AntigravityBridgeService {
                 return
             }
 
-            if toolName.contains("edit_file") || toolName.contains("write_file") {
+            if toolName == "update_focus" {
+                let focusText = Self.summarizeGoalText(payload.toolCall?.args?["focus"]?.stringValue, maxLength: 26)
+                let currentPhase = state.activeSessions[sessionID]?.phase ?? .thinking(workspace: workspaceName)
+                state.upsertAntigravitySession(
+                    id: sessionID,
+                    workspace: workspaceName,
+                    phase: currentPhase,
+                    workGoal: workGoal,
+                    focusDetail: focusText,
+                    ttl: 120
+                )
+            } else if toolName.contains("edit_file") || toolName.contains("write_file") {
                 let targetPath = payload.toolCall?.args?["Path"]?.stringValue
                     ?? payload.toolCall?.args?["TargetFile"]?.stringValue
                 let fileName = targetPath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -398,23 +434,97 @@ public final class AntigravityBridgeService {
                     id: sessionID,
                     workspace: workspaceName,
                     phase: .editingCode(fileName: fileName),
+                    workGoal: workGoal,
                     ttl: 120
                 )
                 brain?.triggerAntigravityPulse(isCodeEdit: true)
             } else if toolName.contains("run_command") {
+                let args = payload.toolCall?.args
+                let isDaemon = args?["IsDaemon"]?.boolValue == true
+                let waitMs = args?["WaitMsBeforeAsync"]?.numberValue
+                let hasNotifyTimeout = args?["NotificationTimeoutSeconds"]?.numberValue != nil
+                let isExplicitBackground = isDaemon || hasNotifyTimeout || (waitMs != nil && waitMs! <= 1000)
+                let cmdSummary = Self.summarizeGoalText(args?["toolSummary"]?.stringValue, maxLength: 20)
+
+                if isExplicitBackground {
+                    let summary = cmdSummary ?? (isDaemon ? "常驻后台服务" : "后台终端任务")
+                    brain?.triggerBackgroundTaskLaunch(
+                        sessionID: sessionID,
+                        workspace: workspaceName,
+                        label: summary,
+                        workGoal: workGoal
+                    )
+                } else {
+                    state.upsertAntigravitySession(
+                        id: sessionID,
+                        workspace: workspaceName,
+                        phase: .runningCommand,
+                        workGoal: workGoal,
+                        focusDetail: cmdSummary,
+                        ttl: 120
+                    )
+                    brain?.triggerAntigravityPulse(isCodeEdit: false)
+                }
+            } else if toolName == "schedule" {
+                let isCron = (payload.toolCall?.args?["CronExpression"]?.stringValue?.isEmpty == false)
+                let schedGoal = Self.summarizeGoalText(payload.toolCall?.args?["Prompt"]?.stringValue, maxLength: 24)
+                let label = isCron ? "定时巡航任务" : "后台定时守望"
+                brain?.triggerBackgroundTaskLaunch(
+                    sessionID: sessionID,
+                    workspace: workspaceName,
+                    label: label,
+                    workGoal: workGoal ?? schedGoal
+                )
+            } else if toolName == "invoke_subagent" {
+                let subType = (payload.toolCall?.args?["TypeName"]?.stringValue ?? "").lowercased()
+                let role = Self.summarizeGoalText(payload.toolCall?.args?["Role"]?.stringValue, maxLength: 16) ?? "子星灵"
+                let subGoal = Self.summarizeGoalText(payload.toolCall?.args?["Prompt"]?.stringValue, maxLength: 22)
+                let wispKind = Self.resolveWispKind(forSubagentType: subType)
+                let wispID = "sub:\(sessionID):\(payload.toolCall?.id ?? UUID().uuidString)"
                 state.upsertAntigravitySession(
                     id: sessionID,
                     workspace: workspaceName,
-                    phase: .runningCommand,
+                    phase: .researching(label: "分身 \(role)"),
+                    workGoal: workGoal,
                     ttl: 120
                 )
+                state.registerSubagentActivity(
+                    sessionID: sessionID,
+                    id: wispID,
+                    role: role,
+                    goal: subGoal,
+                    kind: wispKind,
+                    ttl: 95
+                )
+                state.live2dBridge.flashExpression(.starryAwe, duration: 2.0)
                 brain?.triggerAntigravityPulse(isCodeEdit: false)
+            } else if toolName == "run_workflow" || toolName == "swarm" {
+                let wfDesc = Self.summarizeGoalText(
+                    payload.toolCall?.args?["Description"]?.stringValue ?? payload.toolCall?.args?["brief"]?.stringValue,
+                    maxLength: 22
+                ) ?? "后台工作流"
+                brain?.triggerBackgroundTaskLaunch(
+                    sessionID: sessionID,
+                    workspace: workspaceName,
+                    label: wfDesc,
+                    workGoal: workGoal
+                )
+                state.registerSubagentActivity(
+                    sessionID: sessionID,
+                    id: "wf1:\(sessionID)",
+                    role: toolName == "swarm" ? "Swarm 协同" : "Workflow",
+                    goal: wfDesc,
+                    kind: .researchCyan,
+                    ttl: 120
+                )
+                state.spawnSubagentWisp(id: "wf2:\(sessionID)", parentSessionID: sessionID, kind: .generalViolet, ttl: 120)
             } else {
                 let detail = Self.describeResearchAction(toolName: toolName, args: payload.toolCall?.args)
                 state.upsertAntigravitySession(
                     id: sessionID,
                     workspace: workspaceName,
                     phase: .researching(label: detail),
+                    workGoal: workGoal,
                     ttl: 120
                 )
                 brain?.triggerAntigravityPulse(isCodeEdit: false)
@@ -423,6 +533,28 @@ public final class AntigravityBridgeService {
         case "Stop":
             let reason = payload.terminationReason ?? "NO_TOOL_CALL"
             let rawErr = (payload.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let isErrorStop = (reason == "ERROR" || reason == "MAX_TOKEN_BUDGET_EXCEEDED" || reason == "MAX_INVOCATIONS" || !rawErr.isEmpty)
+
+            // When Antigravity yields control while a background command/workflow/subagent is still running (`fullyIdle == false`),
+            // keep a calm background sentinel watch active and trigger the launch animation instead of going blank!
+            if !isErrorStop && reason != "USER_CANCELED" && payload.fullyIdle == false {
+                let existingPhase = state.activeSessions[sessionID]?.phase
+                let alreadyWatchingBg: Bool
+                if case .backgroundTask = existingPhase {
+                    alreadyWatchingBg = true
+                } else {
+                    alreadyWatchingBg = false
+                }
+                if !alreadyWatchingBg {
+                    brain?.triggerBackgroundTaskLaunch(
+                        sessionID: sessionID,
+                        workspace: workspaceName ?? state.activeSessions[sessionID]?.workspace,
+                        label: "后台任务巡航"
+                    )
+                }
+                return
+            }
+
             let removed = state.removeAntigravitySession(id: sessionID)
             let resolvedWorkspace = workspaceName ?? removed?.workspace
 
@@ -431,18 +563,20 @@ public final class AntigravityBridgeService {
             }
 
             let tag = resolvedWorkspace.map { "\($0) · " } ?? ""
-            if reason == "ERROR" || reason == "MAX_TOKEN_BUDGET_EXCEEDED" || reason == "MAX_INVOCATIONS" || !rawErr.isEmpty {
-                state.triggerSpringImpulse(scaleX: 0.95, scaleY: 1.06)
+            if isErrorStop {
+                state.live2dBridge.triggerHoloAlertGlitch(duration: 2.4)
+                state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
                 state.onSoundEvent?(.agyAlert)
                 state.say("\(tag)Antigravity 遇到异常中断，快去看看吧", mood: .cpuOverheat, duration: 5.2)
             } else if reason == "USER_CANCELED" {
                 state.say("收到，已暂停当前任务喵~", mood: .idle, duration: 2.6)
-            } else if payload.fullyIdle != false {
+            } else {
                 state.rolloverDailyPulseIfNeeded()
                 state.save.dailyPulse.aiTasksCompleted += 1
                 state.lastCompletedWorkspace = resolvedWorkspace
                 state.persistSave()
 
+                state.live2dBridge.triggerHoloSuccessSweep(duration: 1.65)
                 brain?.triggerAntigravityCompletionCelebration(resumeOtherSessions: state.activeSessionCount > 0)
                 state.onSoundEvent?(.agyComplete)
                 state.say("\(tag)Antigravity 完工啦，快回来看看结果喵~", mood: .proud, duration: 5.0)
@@ -453,14 +587,67 @@ public final class AntigravityBridgeService {
         }
     }
 
-    private static func extractWorkspaceName(from payload: AntigravityHookPayload) -> String? {
+    private static func extractWorkspacePath(from payload: AntigravityHookPayload) -> String? {
         if let first = payload.workspacePaths?.first, !first.isEmpty {
-            return URL(fileURLWithPath: first).lastPathComponent
+            return first
         }
         if let cwd = payload.cwd, !cwd.isEmpty {
-            return URL(fileURLWithPath: cwd).lastPathComponent
+            return cwd
         }
         return nil
+    }
+
+    public static func resolveWispKind(forSubagentType subType: String) -> SubagentWispKind {
+        if subType.contains("research") {
+            return .researchCyan
+        }
+        if subType.contains("browser") {
+            return .browserAmber
+        }
+        if subType.contains("image") || subType.contains("artist") {
+            return .creativePink
+        }
+        return .generalViolet
+    }
+
+    /// Cleans user prompts, `update_focus` phrases, and subagent briefs into a concise single-line telemetry summary (in-memory only).
+    public static func summarizeGoalText(_ raw: String?, maxLength: Int = 24) -> String? {
+        guard var text = raw, !text.isEmpty else { return nil }
+        // Strip `@[Quote]` or `@[...]` mention tags
+        if let mentionRegex = try? NSRegularExpression(pattern: "@\\[[^\\]]+\\]") {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = mentionRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+        }
+        // Prefer the first substantial line if multi-line
+        let rawLines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !rawLines.isEmpty else { return nil }
+
+        var chosen = rawLines[0]
+        if chosen.count < 6 && rawLines.count > 1 {
+            chosen = rawLines.prefix(2).joined(separator: " ")
+        }
+
+        // Strip leading markdown heading/bullet punctuation & inline backticks
+        while let first = chosen.first, "#-*>•· ".contains(first) {
+            chosen.removeFirst()
+        }
+        chosen = chosen.replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "\t", with: " ")
+        while chosen.contains("  ") {
+            chosen = chosen.replacingOccurrences(of: "  ", with: " ")
+        }
+        chosen = chosen.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !chosen.isEmpty else { return nil }
+
+        if chosen.count > maxLength {
+            return String(chosen.prefix(maxLength)) + "…"
+        }
+        return chosen
     }
 
     public static func friendlyToolLabel(_ toolName: String) -> String {

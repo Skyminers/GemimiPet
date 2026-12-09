@@ -91,7 +91,7 @@ final class CompanionWellnessAndMultiSessionTests: XCTestCase {
         state.save.restInterval = .thirty // 30 minutes = 1800s
 
         var chimeCount = 0
-        state.onSoundEvent = { if $0 == .agyComplete { chimeCount += 1 } }
+        state.onSoundEvent = { if $0 == .wellnessChime { chimeCount += 1 } }
 
         let baseNow = Date()
         // Simulate 20 minutes of active coding -> no reminder yet

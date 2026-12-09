@@ -44,7 +44,18 @@ public enum DialogueBank {
         }
     }
 
-    public static func randomLine(for mood: HakimiMood) -> String {
-        lines(for: mood).randomElement() ?? "本喵在桌角安静陪着你哦~"
+    public static func randomLine(for mood: HakimiMood, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let circadian = GameState.evaluateCircadianAmbient(for: now, calendar: calendar)
+        if circadian.isLateNight && (mood == .happy || mood == .idle) && Bool.random() {
+            let lateNightLines = [
+                "夜深啦，本喵把小台灯调成了暖金色，别熬太晚哦喵~",
+                "静悄悄的深夜最适合理顺思路了，本喵轻点呼噜陪着你~",
+                "杯子里换成温润的晚安星光茶啦，写完这一小段就早点休息吧✦"
+            ]
+            if let line = lateNightLines.randomElement() {
+                return line
+            }
+        }
+        return lines(for: mood).randomElement() ?? "本喵在桌角安静陪着你哦~"
     }
 }

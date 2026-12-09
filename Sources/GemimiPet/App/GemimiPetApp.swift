@@ -8,7 +8,9 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var brain: GardenerBrain!
     private var typingMonitor: GlobalTypingMonitor!
     private var agyBridge: AntigravityBridgeService!
+    private var gitPulseMonitor: GitWorkspacePulseMonitor!
     private var soundSynth: CuteSoundSynthesizer!
+    private var mediaGrooveDetector: SystemMediaGrooveDetector!
     private var islandController: DesktopIslandController!
 
     private var statusItem: NSStatusItem!
@@ -24,12 +26,16 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         let gardenerBrain = GardenerBrain(state: gameState)
         let keyMonitor = GlobalTypingMonitor()
         let bridgeService = AntigravityBridgeService(state: gameState, brain: gardenerBrain)
+        let gitMonitor = GitWorkspacePulseMonitor()
+        let grooveDetector = SystemMediaGrooveDetector()
 
         self.state = gameState
         self.soundSynth = soundEngine
         self.brain = gardenerBrain
         self.typingMonitor = keyMonitor
         self.agyBridge = bridgeService
+        self.gitPulseMonitor = gitMonitor
+        self.mediaGrooveDetector = grooveDetector
 
         // Ensure global Antigravity plugin (`~/.gemini/config/plugins/gemimi-pet/`) is auto-installed & up-to-date on ANY Mac!
         _ = AntigravityBridgeService.ensureGlobalPluginUpToDate()
@@ -39,9 +45,31 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             self.soundSynth.play(
                 effect,
                 muted: self.state.save.soundMuted,
-                typingSoundEnabled: self.state.save.typingSoundEnabled
+                typingSoundEnabled: self.state.save.typingSoundEnabled,
+                typingTheme: self.state.save.typingSoundTheme,
+                keyPitchHint: self.state.lastKeyPitchHint
             )
         }
+
+        grooveDetector.selfLastPlaybackProvider = { [weak self] in
+            self?.soundSynth.lastSelfPlaybackAt ?? 0
+        }
+        grooveDetector.onGrooveChanged = { [weak self] active in
+            guard let self else { return }
+            self.state.isGroovingToMusic = active
+            self.state.live2dBridge.setMusicGrooveActive(active)
+        }
+
+        gitMonitor.onRepoTrackingChanged = { [weak self] tracked in
+            self?.state.isGitRepoTracked = tracked
+        }
+        gitMonitor.onCommitDetected = { [weak self] summary in
+            self?.brain.triggerGitCommitCelebration(summary: summary)
+        }
+        gameState.onActiveWorkspacePathChanged = { [weak self] path in
+            self?.gitPulseMonitor.attachToWorkspace(path: path)
+        }
+        gitMonitor.attachToWorkspace(path: FileManager.default.currentDirectoryPath)
 
         keyMonitor.onKeyImpact = { [weak self] impact in
             self?.brain.handleUserKeyImpact(impact)
@@ -81,6 +109,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         islandController.show()
 
         gardenerBrain.start()
+        grooveDetector.start()
         if gameState.save.inputMode.allowsUserKeyboard {
             keyMonitor.start()
         }
@@ -92,6 +121,8 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        gitPulseMonitor?.stop()
+        mediaGrooveDetector?.stop()
         agyBridge?.stop()
         typingMonitor?.stop()
         brain?.stop()
@@ -118,12 +149,14 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        Publishers.CombineLatest(state.$activeSessions, state.$focusEndAt)
-            .sink { [weak self] sessions, focusEnd in
+        Publishers.CombineLatest3(state.$activeSessions, state.$focusEndAt, state.$activeWellnessAlert)
+            .sink { [weak self] sessions, focusEnd, alert in
                 guard let self else { return }
-                if let end = focusEnd, end > Date() {
+                if let alert {
+                    self.statusItem.button?.title = alert.menuBarLabel
+                } else if let end = focusEnd, end > Date() {
                     let mins = max(1, Int(ceil(end.timeIntervalSinceNow / 60.0)))
-                    self.statusItem.button?.title = " \(mins)m"
+                    self.statusItem.button?.title = " 🍅\(mins)m"
                 } else if !sessions.isEmpty {
                     self.statusItem.button?.title = sessions.count > 1 ? " AI×\(sessions.count)" : " AI"
                 } else {
@@ -164,6 +197,25 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 menu.addItem(item)
             }
             menu.addItem(.separator())
+            let opacityMenuItem = NSMenuItem(
+                title: "透明度（\(state.save.widgetOpacityPercent)%）",
+                action: nil,
+                keyEquivalent: ""
+            )
+            let opacitySubmenu = NSMenu()
+            for pct in [100, 85, 70, 50, 35] {
+                let opt = NSMenuItem(
+                    title: "\(pct)%",
+                    action: #selector(selectOpacityPresetFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                opt.tag = pct
+                opt.state = (state.save.widgetOpacityPercent == pct) ? .on : .off
+                opacitySubmenu.addItem(opt)
+            }
+            opacityMenuItem.submenu = opacitySubmenu
+            menu.addItem(opacityMenuItem)
+
             let clickItem = NSMenuItem(
                 title: state.save.clickThroughLocked ? "关闭鼠标穿透" : "开启鼠标穿透",
                 action: #selector(toggleClickThrough),
@@ -217,6 +269,10 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
            let mode = CompanionInputMode(rawValue: raw) {
             state.setInputMode(mode)
         }
+    }
+
+    @objc private func selectOpacityPresetFromMenu(_ sender: NSMenuItem) {
+        state.setWidgetOpacityPercent(sender.tag)
     }
 
     @objc private func quitAction() {

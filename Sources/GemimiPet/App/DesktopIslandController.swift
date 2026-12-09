@@ -7,9 +7,104 @@ public final class NonActivatingIslandPanel: NSPanel {
     public override var canBecomeMain: Bool { false }
 }
 
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Zero-reentrancy AppKit `NSDraggingDestination` container hosting `TypingSpritePetView`.
+/// Captures `draggingPasteboard` synchronously in `performDragOperation` while deferring UI mutations to the next main-loop turn
+/// so macOS `HIServices/CoreDrag` IPC never experiences reentrant layout abort.
+public final class IslandDragDestinationView: NSView {
+    public var isClickThroughEnabled: Bool = false
+    public var activeWorkspaceProvider: (() -> String?)?
+    public var onDropTargetChanged: ((Bool) -> Void)?
+    public var onOfferExtracted: ((StardustDropOffer) -> Void)?
+
+    private var isCurrentlyTargeted: Bool = false
+
+    public static let supportedDraggedTypes: [NSPasteboard.PasteboardType] = [
+        .fileURL,
+        .URL,
+        .string,
+        .png,
+        .tiff,
+        .rtf,
+        .html,
+        NSPasteboard.PasteboardType("public.utf8-plain-text"),
+        NSPasteboard.PasteboardType("public.plain-text"),
+        NSPasteboard.PasteboardType("public.text"),
+        NSPasteboard.PasteboardType("public.data"),
+        NSPasteboard.PasteboardType("NSFilenamesPboardType")
+    ]
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes(Self.supportedDraggedTypes)
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes(Self.supportedDraggedTypes)
+    }
+
+    public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard !isClickThroughEnabled else { return [] }
+        if !isCurrentlyTargeted {
+            isCurrentlyTargeted = true
+            DispatchQueue.main.async { [weak self] in
+                self?.onDropTargetChanged?(true)
+            }
+        }
+        return .copy
+    }
+
+    public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        isClickThroughEnabled ? [] : .copy
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        clearTargetFlagAsync()
+    }
+
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        clearTargetFlagAsync()
+    }
+
+    public override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        !isClickThroughEnabled
+    }
+
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard !isClickThroughEnabled else { return false }
+        isCurrentlyTargeted = false
+        let ws = activeWorkspaceProvider?()
+        let offer = DropPayloadAnalyzer.extractAndAnalyze(
+            from: sender.draggingPasteboard,
+            workspacePath: ws
+        )
+        DispatchQueue.main.async { [weak self] in
+            self?.onDropTargetChanged?(false)
+            if let offer {
+                self?.onOfferExtracted?(offer)
+            }
+        }
+        return offer != nil
+    }
+
+    private func clearTargetFlagAsync() {
+        if isCurrentlyTargeted {
+            isCurrentlyTargeted = false
+            DispatchQueue.main.async { [weak self] in
+                self?.onDropTargetChanged?(false)
+            }
+        }
+    }
+}
+
 @MainActor
 public final class DesktopIslandController {
     public let panel: NonActivatingIslandPanel
+    public let dragContainerView: IslandDragDestinationView
     private let state: GameState
     private var cancellables = Set<AnyCancellable>()
     private var dragMouseStart: NSPoint?
@@ -55,6 +150,11 @@ public final class DesktopIslandController {
         panel.isMovableByWindowBackground = false
         self.panel = panel
 
+        let container = IslandDragDestinationView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        self.dragContainerView = container
+
         let rootView = TypingSpritePetView(
             state: state,
             brain: brain,
@@ -65,16 +165,29 @@ public final class DesktopIslandController {
             onUpdateDragWindow: { [weak self] in self?.updateDrag() },
             onEndDragWindow: { [weak self] in self?.endDrag() }
         )
-        let hosting = NSHostingView(rootView: rootView)
+        let hosting = FirstMouseHostingView(rootView: rootView)
+        hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        hosting.autoresizingMask = [.width, .height]
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = hosting
+        hosting.unregisterDraggedTypes()
+
+        container.activeWorkspaceProvider = { [weak state] in state?.activeWorkspacePath }
+        container.onDropTargetChanged = { [weak state] targeted in
+            state?.setDropTargeted(targeted)
+        }
+        container.onOfferExtracted = { [weak state] offer in
+            state?.presentDropOffer(offer)
+        }
+        container.addSubview(hosting)
+        panel.contentView = container
 
         state.$save
             .map(\.clickThroughLocked)
             .removeDuplicates()
             .sink { [weak self] locked in
                 self?.panel.ignoresMouseEvents = locked
+                self?.dragContainerView.isClickThroughEnabled = locked
             }
             .store(in: &cancellables)
     }
