@@ -109,12 +109,12 @@ final class GemimiPetTests: XCTestCase {
         XCTAssertEqual(state.currentMood, .hiss)
 
         state.save.totalKeystrokes = 2_048
-        state.save.restInterval = .sixty
+        state.save.clickThroughOpacityPercent = 62
         state.persistSave()
 
         let reloaded = GameState(saveFileURL: url, loadExisting: true)
         XCTAssertEqual(reloaded.save.totalKeystrokes, 2_048)
-        XCTAssertEqual(reloaded.save.restInterval, .sixty)
+        XCTAssertEqual(reloaded.save.clickThroughOpacityPercent, 62)
     }
 
     func testRealKeyZoneMappingAndEnterTripleStardustBurst() {
@@ -160,8 +160,9 @@ final class GemimiPetTests: XCTestCase {
 
         let loaded = GameState(saveFileURL: tempURL, loadExisting: true)
         XCTAssertEqual(loaded.save.totalKeystrokes, 1400)
-        XCTAssertTrue(loaded.save.soundMuted)
-        XCTAssertTrue(loaded.save.typingSoundEnabled)
+        XCTAssertFalse(loaded.save.clickThroughLocked)
+        XCTAssertEqual(loaded.save.widgetOpacityPercent, 100)
+        XCTAssertEqual(loaded.save.clickThroughOpacityPercent, 78)
         XCTAssertEqual(loaded.save.inputMode, .keyboardOnly, "Legacy antigravityLinkEnabled=false migrates to .keyboardOnly")
     }
 }

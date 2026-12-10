@@ -47,6 +47,8 @@ public final class GardenerBrain {
     private var lastDirectAIPulseAt: Date = .distantPast
     private var musicNoteAccumulator: Double = 0
     private var musicNoteToggle: Bool = false
+    private var sleepZzzAccumulator: Double = 0
+    private var sleepZzzToggle: Bool = false
     private var carouselAccumulator: Double = 0
     private var autoSaveAccumulator: Double = 0
 
@@ -99,10 +101,18 @@ public final class GardenerBrain {
             state.nextTapUsesLeft.toggle()
         }
 
+        // If user physically types while Hakimi is pouting (`.hiss`/`.pout`) or dozing, wake her cleanly back to the keyboard immediately!
+        state.isCozyDozing = false
+        if state.isHandsOffKeyboard {
+            state.explicitExpressionLock = nil
+            state.moodOverrideUntil = nil
+            state.currentMood = .typing
+            state.refreshBaselineExpression(now: now)
+        }
         state.tapHand = hand
         state.tapHandReleaseAt = now.addingTimeInterval(0.30)
         let tapIntensity: Float = (impact.kind == .enterKey) ? 1.18 : (impact.kind == .spacebar ? 1.06 : 0.92)
-        state.live2dBridge.notifyKeyTap(hand: hand, intensity: tapIntensity)
+        state.live2dBridge.notifyKeyTap(hand: hand, intensity: tapIntensity, keySpotX: Float(impact.keySpot.x))
 
         // 2. Combo & Daily Pulse tracking + Contextual Flow Expressions
         if let prev = state.lastKeystrokeAt, now.timeIntervalSince(prev) <= 3.0 {
@@ -111,14 +121,6 @@ public final class GardenerBrain {
             state.typingCombo = 1
         }
         state.lastKeystrokeAt = now
-        // Map physical mini-keyboard X `[0.35...0.74]` to normalized `0...1` left->right pitch contour!
-        state.lastKeyPitchHint = Double(min(max((impact.keySpot.x - 0.35) / 0.39, 0.0), 1.0))
-        if state.save.typingSoundTheme == .starlightMusicBox {
-            state.live2dBridge.notifyMusicBoxPitchSway(
-                pitchHint: Float(state.lastKeyPitchHint),
-                isChordResolve: impact.kind == .enterKey
-            )
-        }
         state.idleGapSeconds = 0
         state.rolloverDailyPulseIfNeeded(now: now)
         state.save.dailyPulse.keystrokes += 1
@@ -127,11 +129,14 @@ public final class GardenerBrain {
             state.keystrokesSinceLastCommit += 1
         }
 
-        if state.typingCombo == 25 || (state.typingCombo >= 50 && state.typingCombo % 40 == 10) {
+        if state.typingCombo == 28 || (state.typingCombo >= 60 && state.typingCombo % 50 == 10) {
             state.live2dBridge.flashExpression(.starryAwe, duration: 2.2)
             state.live2dBridge.triggerEarFlutter(.both)
-        } else if impact.kind == .enterKey && state.typingCombo >= 14 {
-            state.live2dBridge.flashExpression(.happySmile, duration: 1.5)
+        } else if state.typingCombo == 45 {
+            // Subtle celebratory smug eyebrow raise on a deep typing streak!
+            state.live2dBridge.flashExpression(.smugTease, duration: 2.2)
+        } else if impact.kind == .enterKey && state.typingCombo >= 18 {
+            state.live2dBridge.flashExpression(.happySmile, duration: 1.4)
         }
         state.refreshBaselineExpression(now: now)
 
@@ -181,15 +186,6 @@ public final class GardenerBrain {
                     createdAt: now
                 )
             )
-        }
-
-        switch impact.kind {
-        case .enterKey:
-            state.onSoundEvent?(.typeEnter)
-        case .spacebar:
-            state.onSoundEvent?(.typeSpace)
-        case .normal:
-            state.onSoundEvent?(.typePop)
         }
     }
 
@@ -241,6 +237,12 @@ public final class GardenerBrain {
            let lastUser = state.lastUserKeystrokeAt,
            now.timeIntervalSince(lastUser) < 0.85 {
             scheduleNextAICadenceTick(after: 0.30)
+            return
+        }
+
+        // Never strike keys, glow keycaps, or emit typing stardust while Hakimi's hand is resting on her cheek (`.pout` / `.hiss`)!
+        if state.isHandsOffKeyboard {
+            scheduleNextAICadenceTick(after: 0.45)
             return
         }
 
@@ -419,13 +421,13 @@ public final class GardenerBrain {
             beats.append(.pose(look: SIMD2<Float>(0.12, 0.24), headTilt: 0.0, tailSpeed: 0.90, releaseHands: true, delayAfter: Double.random(in: 1.20...1.70)))
 
         case .hesitantPeckAndFix:
-            // Focused hesitant 2 pecks -> cute pout -> 3 measured Backspace taps -> rewrite -> satisfied smile!
+            // Focused hesitant 2 pecks -> cool deadpan half-lidded sigh (hands stay calmly on keyboard — ZERO cheek-teleport twitch!) -> 3 measured Backspace taps -> rewrite -> satisfied smile!
             let peckHand: TapHand = Bool.random() ? .right : .left
             beats.append(.expression(.curiousFocus, duration: 1.5, delayAfter: 0.02))
-            beats.append(.pose(look: SIMD2<Float>(-0.18, 0.34), headTilt: 0.042, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.50))
+            beats.append(.pose(look: SIMD2<Float>(-0.18, 0.34), headTilt: 0.036, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.50))
             beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.46))
             beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.62))
-            beats.append(.poutFlash(duration: 0.98, delayAfter: 0.38))
+            beats.append(.expression(.halfLidded, duration: 1.15, delayAfter: 0.38))
             beats.append(.mumble(candidates: ["唔…换个更优雅的写法喵~", "敲歪一个字，改一下下~"], delayAfter: 0.04))
             let backspaceSpot = KeyZoneImpact.isometricPoint(col: 0.10, row: 0.18)
             for _ in 0..<3 {
@@ -509,7 +511,7 @@ public final class GardenerBrain {
         intensity: Float = 1.0,
         now: Date
     ) {
-        guard let state else { return }
+        guard let state, !state.isHandsOffKeyboard else { return }
 
         let hand: TapHand
         if let forcedHand {
@@ -566,8 +568,8 @@ public final class GardenerBrain {
     public func triggerAntigravityPulse(isCodeEdit: Bool) {
         guard let state, state.save.inputMode.allowsAntigravity else { return }
         let now = Date()
-        // Debounce parallel tool completions so simultaneous hooks never stack spasms!
-        if now.timeIntervalSince(lastDirectAIPulseAt) >= 0.65 && aiBeatQueue.isEmpty {
+        // Debounce parallel tool completions & never strike keys while Hakimi is pouting with hand on cheek!
+        if !state.isHandsOffKeyboard && now.timeIntervalSince(lastDirectAIPulseAt) >= 0.65 && aiBeatQueue.isEmpty {
             lastDirectAIPulseAt = now
             performAIKeyStrike(
                 kind: isCodeEdit ? .spacebar : .normal,
@@ -604,9 +606,12 @@ public final class GardenerBrain {
             ttl: ttl,
             now: now
         )
+        state.isCozyDozing = false
         // Override with the dedicated `backgroundTaskLaunch` signature animation (dual launch tap -> upward beacon gaze -> wink)!
         state.live2dBridge.playSignatureMotion(.backgroundTaskLaunch)
-        state.recordKeyGlow(spot: KeyZoneImpact.spacebarCenter, kind: .spacebar, at: now)
+        if !state.isHandsOffKeyboard {
+            state.recordKeyGlow(spot: KeyZoneImpact.spacebarCenter, kind: .spacebar, at: now)
+        }
 
         // 6-star spiral ascending orbital beacon launching upward from the keyboard into the holographic orbit!
         if state.starlightParticles.count > 24 {
@@ -629,7 +634,6 @@ public final class GardenerBrain {
             )
         }
 
-        state.onSoundEvent?(.backgroundLaunch)
         let tag = workspace.map { "[\($0)] " } ?? ""
         state.say("✦ \(tag)后台任务「\(shortLabel)」已起飞，本喵帮你盯着喵~", mood: .happy, duration: 3.6)
         syncAIChoreographyLoop(initialDelay: 1.55)
@@ -699,7 +703,6 @@ public final class GardenerBrain {
             )
         }
 
-        state.onSoundEvent?(.gitCommitChord)
         state.say("✦ Commit 星火升空！「\(summary)」已铭刻喵~", mood: .proud, duration: 4.5)
     }
 
@@ -743,11 +746,21 @@ public final class GardenerBrain {
         if let offer = state.pendingDropOffer, now >= offer.expiresAt {
             state.pendingDropOffer = nil
         }
-        if let alertExp = state.wellnessAlertExpiresAt, now >= alertExp {
-            state.dismissWellnessAlert()
-        }
         if state.typingCombo > 0, let lastKey = state.lastKeystrokeAt, now.timeIntervalSince(lastKey) > 3.0 {
             state.typingCombo = 0
+        }
+
+        // Gentle floating pastel `zZz` stardust while Hakimi is peacefully dozing with closed eyes!
+        if state.isCozyDozing {
+            sleepZzzAccumulator += dt
+            if sleepZzzAccumulator >= 2.8 {
+                sleepZzzAccumulator = 0
+                sleepZzzToggle.toggle()
+                let zx: CGFloat = sleepZzzToggle ? 0.62 : 0.66
+                state.popups.append(FloatingPopup(style: .sleepZzz(alt: sleepZzzToggle), x: zx, y: 0.28, createdAt: now))
+            }
+        } else {
+            sleepZzzAccumulator = 0
         }
 
         // 1. Prune expired Antigravity sessions, rotate multi-workspace carousel calmly (15s, paused on hover) & keep choreography aligned
@@ -768,13 +781,12 @@ public final class GardenerBrain {
             syncAIChoreographyLoop()
         }
 
-        // 2. Active Flow Duration & Smart Idle-Aware Eye-Care Rest Reminder
+        // 2. Active Flow Duration, Git Checkpoint Whisper & Living Drink Sip
         let recentlyTyped = (state.lastKeystrokeAt != nil && now.timeIntervalSince(state.lastKeystrokeAt!) <= 45.0)
         let isFlowActive = recentlyTyped || (state.agyActivity != .idle)
 
         if isFlowActive {
             state.save.dailyPulse.activeFlowSeconds += dt
-            state.continuousActiveSeconds += dt
             state.idleGapSeconds = 0
             if state.isGitRepoTracked {
                 state.flowSecondsSinceLastCommit += dt
@@ -784,7 +796,6 @@ public final class GardenerBrain {
                     state.hasUncommittedCheckpointBookmark = true
                     state.didWhisperCommitCheckpointInCycle = true
                     state.live2dBridge.triggerEarFlutter(.left)
-                    state.onSoundEvent?(.cozySip)
                     state.say("敲了好多灵感代码啦，记得适时 git commit 存枚星签喵✦", mood: .happy, duration: 4.6)
                 }
             }
@@ -794,30 +805,24 @@ public final class GardenerBrain {
                 state.drinkFillLevel = nextLevel
                 state.live2dBridge.setDrinkFillLevel(nextLevel)
             }
-
-            if state.save.restReminderEnabled {
-                let threshold = Double(state.save.restInterval.rawValue * 60)
-                if state.continuousActiveSeconds >= threshold {
-                    let mins = state.save.restInterval.rawValue
-                    state.continuousActiveSeconds = 0
-                    state.drinkFillLevel = 1.0
-                    state.live2dBridge.setDrinkFillLevel(1.0)
-                    state.live2dBridge.playSignatureMotion(.drinkRefillSavor)
-                    state.live2dBridge.triggerHoloSuccessSweep(duration: 2.0)
-                    state.popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24, createdAt: now))
-                    state.presentWellnessAlert(.sedentaryRestDue(minutes: mins), duration: 35.0, now: now)
-                    state.onSoundEvent?(.wellnessChime)
-                    state.say(
-                        "已经连续专注 \(mins) 分钟啦，杯子帮你续满热饮咯，望望远处歇歇眼睛吧",
-                        mood: .sleeping,
-                        duration: 5.5
-                    )
-                }
-            }
         } else {
             state.idleGapSeconds += dt
+
+            // Calm, Low-Distraction Idle Rhythm: sleepy eyes after 4 mins, peaceful closed-eye snooze + `zZz` after 5 mins!
+            if state.speechBubble == nil && state.pendingDropOffer == nil && !state.isHandsOffKeyboard {
+                if state.idleGapSeconds >= 300.0 {
+                    if !state.isCozyDozing {
+                        state.isCozyDozing = true
+                        state.live2dBridge.setContextExpression(.cozyPeace)
+                    }
+                } else if state.idleGapSeconds >= 240.0 {
+                    if state.activeExpression != .drowsyFight {
+                        state.live2dBridge.flashExpression(.drowsyFight, duration: 24.0)
+                    }
+                }
+            }
+
             if state.idleGapSeconds >= GameState.naturalBreakResetSeconds {
-                state.continuousActiveSeconds = 0
                 if state.drinkFillLevel < 1.0 {
                     state.drinkFillLevel = 1.0
                     state.live2dBridge.setDrinkFillLevel(1.0)
@@ -832,40 +837,7 @@ public final class GardenerBrain {
             chamomileTeaBlend: circadian.chamomileTeaBlend
         )
 
-        // 3. Pomodoro Focus Timer Completion
-        if let focusEnd = state.focusEndAt, now >= focusEnd {
-            state.focusEndAt = nil
-            state.save.dailyPulse.focusSessionsCompleted += 1
-            let doneCount = state.save.dailyPulse.focusSessionsCompleted
-            state.live2dBridge.playSignatureMotion(.holoVictoryCheer)
-            state.live2dBridge.triggerHoloSuccessSweep(duration: 2.2)
-            state.popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.22, createdAt: now))
-
-            // Burst 8 warm celebration stars so Pomodoro completion is unmistakable!
-            let origin = KeyZoneImpact.spacebarCenter
-            for i in 0..<8 where state.starlightParticles.count <= 28 {
-                let spread = CGFloat(i) / 7.0 - 0.5
-                state.starlightParticles.append(
-                    StarlightArcParticle(
-                        startX: origin.x + spread * 0.08,
-                        startY: origin.y - 0.012,
-                        driftX: spread * 0.20,
-                        riseY: 0.16 + CGFloat(1.0 - abs(spread)) * 0.10,
-                        scale: 1.18,
-                        colorIndex: (i % 2 == 0) ? 2 : 1,
-                        createdAt: now
-                    )
-                )
-            }
-
-            let completedMinutes = max(1, Int((state.focusDurationTotal / 60.0).rounded()))
-            state.presentWellnessAlert(.pomodoroCompleted(completedToday: doneCount, minutes: completedMinutes), duration: 32.0, now: now)
-            state.onSoundEvent?(.wellnessChime)
-            state.say("\(completedMinutes) 分钟专注圆满达成，伸个懒腰放松 5 分钟吧", mood: .proud, duration: 5.2)
-            state.persistSave()
-        }
-
-        // 4. Default Happy Companion Mood & Dynamic Contextual Facial Expression
+        // 3. Default Happy Companion Mood & Dynamic Contextual Facial Expression
         let moodLocked = (state.moodOverrideUntil != nil && now < state.moodOverrideUntil!)
         if !moodLocked && state.currentMood != .happy {
             state.currentMood = .happy

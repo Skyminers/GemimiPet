@@ -87,7 +87,7 @@ private struct FluidPulseBarsView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate * (isHighTempo ? 6.2 : 3.2)
             HStack(spacing: 2) {
                 ForEach(0..<3, id: \.self) { idx in
@@ -120,6 +120,9 @@ public struct TypingSpritePetView: View {
     public let onEndDragWindow: () -> Void
 
     @State private var isHovering = false
+    @State private var lastHoverStrokeX: CGFloat?
+    @State private var hoverStrokeCount: Int = 0
+    @State private var lastHoverStrokeAt: Date = .distantPast
 
     public static let widgetWidth: CGFloat = 264
     public static let widgetHeight: CGFloat = 318
@@ -174,9 +177,9 @@ public struct TypingSpritePetView: View {
                 )
                 .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
                 .shadow(
-                    color: wellnessHaloColor,
-                    radius: state.activeWellnessAlert != nil ? 16 : 10,
-                    y: state.activeWellnessAlert != nil ? 0 : 5
+                    color: Color(red: 0.16, green: 0.10, blue: 0.30).opacity(0.22),
+                    radius: 10,
+                    y: 5
                 )
                 .allowsHitTesting(false)
 
@@ -214,10 +217,62 @@ public struct TypingSpritePetView: View {
                                 onEndDragWindow()
                             }
                     )
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(loc):
+                            let nx = loc.x / Self.spriteDisplaySize
+                            let ny = loc.y / Self.spriteDisplaySize
+                            // Deliberate affectionate head-stroke petting across Hakimi's crown (3 gentle back-and-forth sweeps) triggers `petNuzzle`!
+                            if ny >= 0.12 && ny <= 0.38 && nx >= 0.24 && nx <= 0.76 {
+                                state.live2dBridge.notifyPetStroke(normalizedX: Float(nx))
+                                let now = Date()
+                                if let prevX = lastHoverStrokeX, abs(nx - prevX) >= 0.085 {
+                                    if now.timeIntervalSince(lastHoverStrokeAt) <= 1.3 {
+                                        hoverStrokeCount += 1
+                                    } else {
+                                        hoverStrokeCount = 1
+                                    }
+                                    lastHoverStrokeX = nx
+                                    lastHoverStrokeAt = now
+                                    if hoverStrokeCount >= 3 && state.typingCombo == 0 && !state.isHandsOffKeyboard {
+                                        hoverStrokeCount = 0
+                                        state.handleCrownPetStroke(now: now)
+                                    }
+                                } else if lastHoverStrokeX == nil {
+                                    lastHoverStrokeX = nx
+                                }
+                            } else {
+                                lastHoverStrokeX = nil
+                            }
+                        case .ended:
+                            lastHoverStrokeX = nil
+                            hoverStrokeCount = 0
+                        }
+                    }
             }
             .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
             .padding(.bottom, shouldShowKeyboardPermPill ? 28 : 4)
             .contextMenu {
+                Menu("微表情切换") {
+                    ForEach([
+                        FacialExpression.smugTease,
+                        .halfLidded,
+                        .drowsyFight,
+                        .playfulWink,
+                        .happySmile,
+                        .shyBlush,
+                        .curiousFocus,
+                        .starryAwe,
+                        .pout
+                    ]) { expr in
+                        Button {
+                            state.previewMicroExpression(expr, duration: 5.0)
+                        } label: {
+                            Text(state.activeExpression == expr ? "✓ \(expr.displayTitle)" : expr.displayTitle)
+                        }
+                    }
+                }
+                Divider()
                 Menu("监听模式（当前：\(state.save.inputMode.shortTitle)）") {
                     ForEach(CompanionInputMode.allCases) { mode in
                         Button {
@@ -227,27 +282,21 @@ public struct TypingSpritePetView: View {
                         }
                     }
                 }
-                if state.isFocusTimerRunning() {
-                    Button("结束当前专注计时") {
-                        state.toggleFocusTimer()
-                    }
-                } else {
-                    Menu("开启番茄专注（\(state.save.focusDuration.label)）") {
-                        ForEach(FocusDurationOption.allCases) { option in
-                            Button {
-                                state.startFocusTimer(option: option)
-                            } label: {
-                                Text(state.save.focusDuration == option ? "✓ \(option.rawValue) 分钟" : "\(option.rawValue) 分钟")
-                            }
-                        }
-                    }
-                }
-                Menu("透明度（当前：\(state.save.widgetOpacityPercent)%）") {
-                    ForEach([100, 85, 70, 50, 35], id: \.self) { pct in
+                Menu("常规透明度（\(state.save.widgetOpacityPercent)%）") {
+                    ForEach([100, 85, 70, 50, 35, 25], id: \.self) { pct in
                         Button {
                             state.setWidgetOpacityPercent(pct)
                         } label: {
                             Text(state.save.widgetOpacityPercent == pct ? "✓ \(pct)%" : "\(pct)%")
+                        }
+                    }
+                }
+                Menu("穿透透明度（\(state.save.clickThroughOpacityPercent)%）") {
+                    ForEach([100, 85, 78, 60, 45, 30], id: \.self) { pct in
+                        Button {
+                            state.setClickThroughOpacityPercent(pct)
+                        } label: {
+                            Text(state.save.clickThroughOpacityPercent == pct ? "✓ \(pct)%" : "\(pct)%")
                         }
                     }
                 }
@@ -319,63 +368,11 @@ public struct TypingSpritePetView: View {
                 .padding(.bottom, 2)
             }
 
-            // 4b. Persistent Visible Pomodoro Countdown Pill (always clear on desktop while focusing!)
-            if state.focusEndAt != nil && !shouldShowKeyboardPermPill {
-                TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                    if let rem = state.remainingFocusSeconds(at: context.date) {
-                        let progress = state.focusProgressFraction(at: context.date)
-                        let finalMinute = rem <= 60
-                        HStack(spacing: 5.5) {
-                            ZStack {
-                                Circle()
-                                    .stroke(Color.white.opacity(0.24), lineWidth: 2.0)
-                                Circle()
-                                    .trim(from: 0, to: CGFloat(progress))
-                                    .stroke(
-                                        finalMinute ? Color(red: 1.0, green: 0.72, blue: 0.32) : Color(red: 1.0, green: 0.56, blue: 0.50),
-                                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
-                                    )
-                                    .rotationEffect(.degrees(-90))
-                            }
-                            .frame(width: 11, height: 11)
-
-                            Text(String(format: "专注 %02d:%02d", rem / 60, rem % 60))
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.96))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: finalMinute
-                                            ? [Color(red: 0.86, green: 0.34, blue: 0.24).opacity(0.92), Color(red: 0.64, green: 0.22, blue: 0.28).opacity(0.92)]
-                                            : [Color(red: 0.30, green: 0.22, blue: 0.54).opacity(0.88), Color(red: 0.20, green: 0.16, blue: 0.38).opacity(0.90)],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                                .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.7))
-                        )
-                        .shadow(color: (finalMinute ? Color.orange : accent).opacity(0.32), radius: 7, y: 2)
-                        .padding(.bottom, 2)
-                        .onTapGesture {
-                            onOpenPopover()
-                        }
-                    }
-                }
-            }
-
-            // 5. Head-Anchored Floating Slot (Wellness Alert / Stardust Drop / Drop Halo / Speech Cloud / AI Telemetry Card)
+            // 5. Head-Anchored Floating Slot (Stardust Drop / Drop Halo / Speech Cloud / AI Telemetry Card)
             //    Outer `.padding(.bottom, ...)` anchors the slot right above Hakimi's head so every transition travels
             //    only a crisp ~6–9pt micro-float right at her head (never flying up from the bottom of the widget!).
             ZStack(alignment: .bottom) {
-                if let alert = state.activeWellnessAlert {
-                    wellnessReminderBanner(alert: alert)
-                        .zIndex(25)
-                        .transition(.microHeadFloat(enterY: 8, exitY: -5, enterScale: 0.94))
-                } else if let offer = state.pendingDropOffer {
+                if let offer = state.pendingDropOffer {
                     stardustDropActionBar(offer: offer)
                         .zIndex(20)
                         .transition(.microHeadFloat(enterY: 8, exitY: -5, enterScale: 0.94))
@@ -431,18 +428,7 @@ public struct TypingSpritePetView: View {
             // 7. Sleek Optical Hover Micro-Bar
             if isHovering && !state.save.clickThroughLocked {
                 HStack(spacing: 5) {
-                    if let rem = state.remainingFocusSeconds() {
-                        HStack(spacing: 3) {
-                            Image(systemName: "timer")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(String(format: "%02d:%02d", rem / 60, rem % 60))
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        }
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.white.opacity(0.90)))
-                    } else if state.typingCombo >= 3 {
+                    if state.typingCombo >= 3 {
                         Text("×\(state.typingCombo)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(accent)
@@ -464,19 +450,31 @@ public struct TypingSpritePetView: View {
                 }
                 .padding(4)
                 .background(
-                    Capsule()
-                        .fill(.ultraThinMaterial)
+                    Capsule(style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 1.00, green: 0.996, blue: 1.00).opacity(0.95),
+                                    Color(red: 0.968, green: 0.958, blue: 0.996).opacity(0.93)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
                         .overlay(
-                            Capsule().stroke(
+                            Capsule(style: .continuous).stroke(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.65), Color.white.opacity(0.15)],
+                                    colors: [
+                                        Color.white.opacity(0.96),
+                                        Color(red: 0.66, green: 0.58, blue: 0.88).opacity(0.28)
+                                    ],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
-                                lineWidth: 0.6
+                                lineWidth: 0.8
                             )
                         )
-                        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                        .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.09), radius: 4, y: 1.5)
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .padding(.top, 6)
@@ -486,13 +484,10 @@ public struct TypingSpritePetView: View {
         }
         .animation(.easeOut(duration: 0.24), value: state.speechBubble)
         .animation(.easeOut(duration: 0.26), value: state.pendingDropOffer)
-        .animation(.easeOut(duration: 0.26), value: state.activeWellnessAlert)
         .animation(.easeOut(duration: 0.26), value: state.agyActivity)
         .animation(.easeInOut(duration: 0.42), value: state.sessionCarouselIndex)
         .animation(.easeInOut(duration: 0.42), value: state.subagentTickerIndex)
         .frame(width: Self.widgetWidth, height: Self.widgetHeight, alignment: .bottom)
-        .opacity(state.effectiveWidgetOpacity)
-        .animation(.easeOut(duration: 0.14), value: state.save.widgetOpacityPercent)
         .onHover { hovering in
             state.isCarouselHoverPaused = hovering
             withAnimation(.easeInOut(duration: 0.16)) {
@@ -506,27 +501,27 @@ public struct TypingSpritePetView: View {
     private func descriptor(for phase: AntigravityActivityPhase) -> (status: String, isHighTempo: Bool, tint: [Color]) {
         switch phase {
         case .idle:
-            return ("待命中", false, [Color.white, Color.white.opacity(0.7)])
+            return ("待命中", false, [accent, accent.opacity(0.65)])
         case .thinking:
-            return ("思考构思中", false, [Color(red: 0.56, green: 0.90, blue: 1.00), Color(red: 0.78, green: 0.68, blue: 1.00)])
+            return ("思考构思中", false, [Color(red: 0.20, green: 0.58, blue: 0.86), Color(red: 0.52, green: 0.40, blue: 0.86)])
         case let .editingCode(fileName):
             let text = (fileName?.isEmpty == false) ? "编写 \(fileName!)" : "编写代码中"
-            return (text, true, [Color(red: 0.45, green: 0.96, blue: 0.82), Color(red: 0.74, green: 0.66, blue: 1.00)])
+            return (text, true, [Color(red: 0.14, green: 0.68, blue: 0.52), Color(red: 0.50, green: 0.40, blue: 0.86)])
         case .runningCommand:
-            return ("运行终端命令", false, [Color(red: 1.00, green: 0.84, blue: 0.46), Color(red: 0.98, green: 0.60, blue: 0.40)])
+            return ("运行终端命令", false, [Color(red: 0.88, green: 0.54, blue: 0.16), Color(red: 0.86, green: 0.36, blue: 0.30)])
         case let .researching(toolName):
-            return (toolName, false, [Color(red: 0.50, green: 0.92, blue: 1.00), Color(red: 0.68, green: 0.74, blue: 1.00)])
+            return (toolName, false, [Color(red: 0.16, green: 0.62, blue: 0.82), Color(red: 0.46, green: 0.42, blue: 0.86)])
         case let .backgroundTask(label):
-            return ("后台 · \(label)", false, [Color(red: 1.00, green: 0.86, blue: 0.48), Color(red: 0.48, green: 0.92, blue: 1.00)])
+            return ("后台 · \(label)", false, [Color(red: 0.86, green: 0.56, blue: 0.14), Color(red: 0.16, green: 0.64, blue: 0.82)])
         }
     }
 
     private func wispAccentColor(_ kind: SubagentWispKind) -> Color {
         switch kind {
-        case .researchCyan: return Color(red: 0.40, green: 0.94, blue: 1.00)
-        case .browserAmber: return Color(red: 1.00, green: 0.82, blue: 0.40)
-        case .creativePink: return Color(red: 0.98, green: 0.62, blue: 0.92)
-        case .generalViolet: return Color(red: 0.78, green: 0.68, blue: 1.00)
+        case .researchCyan: return Color(red: 0.12, green: 0.62, blue: 0.80)
+        case .browserAmber: return Color(red: 0.86, green: 0.54, blue: 0.14)
+        case .creativePink: return Color(red: 0.82, green: 0.34, blue: 0.70)
+        case .generalViolet: return Color(red: 0.49, green: 0.41, blue: 0.88)
         }
     }
 
@@ -536,12 +531,13 @@ public struct TypingSpritePetView: View {
         currentIndex: Int
     ) -> some View {
         let info = descriptor(for: session.phase)
+        let phaseAccent = info.tint.first ?? accent
         let goalText = session.primaryGoalText
         let activeSubagent: SubagentActivityDetail? = session.subagents.isEmpty
             ? nil
             : session.subagents[state.subagentTickerIndex % session.subagents.count]
         let isRichCard = (goalText != nil) || (activeSubagent != nil) || (totalSessions > 1)
-        let cornerRadius: CGFloat = isRichCard ? 13.5 : 16
+        let cornerRadius: CGFloat = isRichCard ? 13 : 15
 
         return ZStack(alignment: .leading) {
             VStack(alignment: .leading, spacing: 4.5) {
@@ -552,19 +548,19 @@ public struct TypingSpritePetView: View {
                 if let ws = session.workspace, !ws.isEmpty {
                     Text(ws)
                         .font(.system(size: 9.2, weight: .bold, design: .rounded))
-                        .foregroundStyle(info.tint.first ?? .white)
+                        .foregroundStyle(phaseAccent)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(Color.white.opacity(0.11))
+                                .fill(phaseAccent.opacity(0.11))
                         )
                         .lineLimit(1)
                 }
 
                 Text(info.status)
                     .font(.system(size: 10.2, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.95))
+                    .foregroundStyle(inkColor)
                     .lineLimit(1)
 
                 if totalSessions > 1 {
@@ -573,12 +569,12 @@ public struct TypingSpritePetView: View {
                         ForEach(0..<min(totalSessions, 4), id: \.self) { i in
                             let isCurrent = (i == currentIndex % min(totalSessions, 4))
                             Capsule()
-                                .fill(isCurrent ? Color.white.opacity(0.92) : Color.white.opacity(0.28))
+                                .fill(isCurrent ? accent : Color.black.opacity(0.16))
                                 .frame(width: isCurrent ? 8 : 3.5, height: 3.5)
                         }
                         Text("\(currentIndex + 1)/\(totalSessions)")
                             .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.72))
+                            .foregroundStyle(inkColor.opacity(0.56))
                             .padding(.leading, 1)
                     }
                 }
@@ -587,17 +583,17 @@ public struct TypingSpritePetView: View {
             // Row 2: Current Work Goal (`lastUserInput` / `update_focus`)
             if let goalText, !goalText.isEmpty {
                 Rectangle()
-                    .fill(Color.white.opacity(0.09))
-                    .frame(height: 0.5)
+                    .fill(Color(red: 0.56, green: 0.48, blue: 0.80).opacity(0.14))
+                    .frame(height: 0.6)
 
                 HStack(spacing: 4.5) {
                     Image(systemName: "scope")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(Color(red: 0.68, green: 0.88, blue: 1.00))
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(phaseAccent.opacity(0.88))
 
                     Text(goalText)
                         .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.84))
+                        .foregroundStyle(inkColor.opacity(0.76))
                         .lineLimit(1)
                 }
             }
@@ -608,7 +604,6 @@ public struct TypingSpritePetView: View {
                     Circle()
                         .fill(wispAccentColor(sub.kind))
                         .frame(width: 5.5, height: 5.5)
-                        .shadow(color: wispAccentColor(sub.kind).opacity(0.75), radius: 3)
 
                     Text(sub.role)
                         .font(.system(size: 9.0, weight: .bold, design: .rounded))
@@ -618,10 +613,10 @@ public struct TypingSpritePetView: View {
                     if let subGoal = sub.goal, !subGoal.isEmpty {
                         Text("·")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.35))
+                            .foregroundStyle(inkColor.opacity(0.32))
                         Text(subGoal)
                             .font(.system(size: 9.0, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(0.78))
+                            .foregroundStyle(inkColor.opacity(0.72))
                             .lineLimit(1)
                     }
 
@@ -629,17 +624,17 @@ public struct TypingSpritePetView: View {
                         Spacer(minLength: 2)
                         Text("+\(session.subagents.count - 1)")
                             .font(.system(size: 8.2, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Color.white.opacity(0.76))
+                            .foregroundStyle(accent)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 0.5)
-                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                            .background(Capsule().fill(accent.opacity(0.11)))
                     }
                 }
                 .padding(.horizontal, 6.5)
                 .padding(.vertical, 3)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(0.075))
+                        .fill(accent.opacity(0.065))
                 )
             }
             }
@@ -648,49 +643,35 @@ public struct TypingSpritePetView: View {
         }
         .padding(.horizontal, 10.5)
         .padding(.vertical, isRichCard ? 7 : 5.5)
-        .frame(maxWidth: 244, alignment: .leading)
+        .frame(maxWidth: 234, alignment: .leading)
         .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.16, green: 0.13, blue: 0.25).opacity(0.86),
-                                Color(red: 0.10, green: 0.09, blue: 0.17).opacity(0.92)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 1.00, green: 0.996, blue: 1.00).opacity(0.96),
+                            Color(red: 0.968, green: 0.958, blue: 0.996).opacity(0.94)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.11), .clear],
-                            startPoint: .top,
-                            endPoint: .center
-                        )
-                    )
-            }
+                )
         )
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(0.42),
-                            (info.tint.first ?? Color(red: 0.80, green: 0.72, blue: 1.00)).opacity(0.28),
-                            Color.white.opacity(0.07)
+                            Color.white.opacity(0.96),
+                            Color(red: 0.66, green: 0.58, blue: 0.88).opacity(0.30)
                         ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                        startPoint: .top,
+                        endPoint: .bottom
                     ),
-                    lineWidth: 0.7
+                    lineWidth: 0.8
                 )
         )
-        .shadow(color: Color(red: 0.22, green: 0.16, blue: 0.44).opacity(0.26), radius: 11, y: 4)
-        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+        .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.09), radius: 4.5, y: 1.5)
         .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .onTapGesture {
             if totalSessions > 1 || session.subagents.count > 1 {
@@ -714,29 +695,25 @@ public struct TypingSpritePetView: View {
             .padding(.bottom, 11.5)
             .frame(maxWidth: 218)
             .background(
-                ZStack {
-                    SpeechCloudShape()
-                        .fill(.ultraThinMaterial)
-                    SpeechCloudShape()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 1.00, green: 0.995, blue: 1.00).opacity(0.92),
-                                    Color(red: 0.965, green: 0.952, blue: 0.995).opacity(0.89)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                SpeechCloudShape()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 1.00, green: 0.996, blue: 1.00).opacity(0.96),
+                                Color(red: 0.968, green: 0.958, blue: 0.996).opacity(0.94)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                }
+                    )
             )
             .overlay(
                 SpeechCloudShape()
                     .stroke(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(0.95),
-                                Color(red: 0.66, green: 0.58, blue: 0.88).opacity(0.32)
+                                Color.white.opacity(0.96),
+                                Color(red: 0.66, green: 0.58, blue: 0.88).opacity(0.30)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -744,8 +721,7 @@ public struct TypingSpritePetView: View {
                         lineWidth: 0.8
                     )
             )
-            .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.13), radius: 11, y: 4)
-            .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+            .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.09), radius: 4.5, y: 1.5)
     }
 
     private func hoverIconButton(symbol: String, tint: Color, help: String, action: @escaping () -> Void) -> some View {
@@ -759,118 +735,6 @@ public struct TypingSpritePetView: View {
         }
         .buttonStyle(.plain)
         .help(help)
-    }
-
-    private var wellnessHaloColor: Color {
-        switch state.activeWellnessAlert {
-        case .pomodoroCompleted:
-            return Color(red: 0.96, green: 0.42, blue: 0.46).opacity(0.62)
-        case .sedentaryRestDue:
-            return Color(red: 0.24, green: 0.82, blue: 0.54).opacity(0.62)
-        case nil:
-            return Color(red: 0.16, green: 0.10, blue: 0.30).opacity(0.22)
-        }
-    }
-
-    private func wellnessReminderBanner(alert: WellnessReminderAlert) -> some View {
-        let isPomodoro: Bool
-        if case .pomodoroCompleted = alert { isPomodoro = true } else { isPomodoro = false }
-        let primaryTint = isPomodoro
-            ? Color(red: 0.90, green: 0.34, blue: 0.38)
-            : Color(red: 0.16, green: 0.66, blue: 0.44)
-        let secondaryTint = isPomodoro
-            ? Color(red: 0.56, green: 0.36, blue: 0.88)
-            : Color(red: 0.18, green: 0.58, blue: 0.68)
-
-        return TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
-            let pulse = 0.5 + 0.5 * sin(timeline.date.timeIntervalSinceReferenceDate * 4.2)
-            VStack(spacing: 5) {
-                Text(alert.title)
-                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-
-                Text(alert.subtitle)
-                    .font(.system(size: 9.8, weight: .medium, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(0.90))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-
-                HStack(spacing: 6) {
-                    if isPomodoro {
-                        Button {
-                            state.toggleFocusTimer()
-                        } label: {
-                            Text("再来一轮")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .foregroundStyle(primaryTint)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.white.opacity(0.95)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            state.dismissWellnessAlert()
-                        } label: {
-                            Text("去歇会儿")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8.5)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.white.opacity(0.22)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            state.acknowledgeSedentaryBreakAndRefill()
-                        } label: {
-                            Text("喝口水休息")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .foregroundStyle(primaryTint)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.white.opacity(0.95)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            state.snoozeSedentaryReminder(minutes: 10)
-                        } label: {
-                            Text("稍后 10 分")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8.5)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.white.opacity(0.22)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8.5)
-            .frame(maxWidth: 232)
-            .background(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [primaryTint.opacity(0.95), secondaryTint.opacity(0.95)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.42 + pulse * 0.42), lineWidth: 1.35)
-                    )
-            )
-            .shadow(color: primaryTint.opacity(0.32 + pulse * 0.28), radius: 10 + CGFloat(pulse) * 6, y: 3)
-        }
     }
 
     private func stardustDropActionBar(offer: StardustDropOffer) -> some View {
@@ -937,17 +801,32 @@ public struct TypingSpritePetView: View {
         .padding(.vertical, 6.5)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.82))
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 1.00, green: 0.996, blue: 1.00).opacity(0.96),
+                            Color(red: 0.968, green: 0.958, blue: 0.996).opacity(0.94)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.92), lineWidth: 0.8)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.96),
+                                    Color(red: 0.66, green: 0.58, blue: 0.88).opacity(0.30)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
                 )
         )
-        .shadow(color: Color(red: 0.22, green: 0.16, blue: 0.42).opacity(0.16), radius: 10, y: 4)
+        .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.09), radius: 4.5, y: 1.5)
     }
 
     // MARK: - Overlay (Keycap Glow + Upward Stardust Motes)
@@ -955,7 +834,7 @@ public struct TypingSpritePetView: View {
     @ViewBuilder
     private var overlayLayer: some View {
         if hasActiveParticles {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            TimelineView(.animation) { timeline in
                 drawOverlayContent(now: timeline.date)
             }
         } else {
@@ -1103,6 +982,26 @@ public struct TypingSpritePetView: View {
                         .scaleEffect(0.86 + sin(.pi * prog) * 0.26)
                         .opacity(Double(sin(.pi * prog) * 0.92))
                         .position(x: pop.x * s + swayX, y: curY)
+                case let .sleepZzz(alt):
+                    let driftX = prog * (alt ? 10.0 : 14.0)
+                    let curY = pop.y * s - prog * 26
+                    Text(alt ? "Z" : "z")
+                        .font(.system(size: alt ? 13 : 10.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.84, green: 0.78, blue: 1.00),
+                                    Color(red: 0.64, green: 0.84, blue: 1.00)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .shadow(color: Color(red: 0.42, green: 0.34, blue: 0.78).opacity(0.40), radius: 3)
+                        .rotationEffect(.degrees(Double(alt ? 8 : -6)))
+                        .scaleEffect(0.75 + sin(.pi * prog) * 0.32)
+                        .opacity(Double(sin(.pi * prog) * 0.86))
+                        .position(x: pop.x * s + driftX, y: curY)
                 }
             }
             if state.hasUncommittedCheckpointBookmark {

@@ -9,7 +9,7 @@ public struct NestDashboardView: View {
     @State private var agyPluginInstalled: Bool = AntigravityBridgeService.isGlobalPluginInstalled()
 
     public static let panelWidth: CGFloat = 312
-    public static let panelHeight: CGFloat = 446
+    public static let panelHeight: CGFloat = 338
 
     private let accent = Color(red: 0.49, green: 0.41, blue: 0.88)
     private let cyanAccent = Color(red: 0.14, green: 0.62, blue: 0.80)
@@ -35,7 +35,6 @@ public struct NestDashboardView: View {
                 VStack(spacing: 10) {
                     dailyPulseCard
                     modeAndRadarCard
-                    wellnessCard
                 }
             }
             footerRow
@@ -62,19 +61,6 @@ public struct NestDashboardView: View {
             statusBadge
 
             Spacer(minLength: 4)
-
-            Button {
-                state.save.soundMuted.toggle()
-                state.persistSave()
-            } label: {
-                Image(systemName: state.save.soundMuted ? "speaker.slash" : "speaker.wave.2")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(state.save.soundMuted ? .secondary : textPrimary)
-                    .frame(width: 26, height: 26)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(state.save.soundMuted ? "取消静音" : "静音")
 
             Button {
                 state.save.clickThroughLocked.toggle()
@@ -114,17 +100,6 @@ public struct NestDashboardView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(cyanAccent.opacity(0.12)))
-        } else if state.isFocusTimerRunning() {
-            HStack(spacing: 3.5) {
-                Image(systemName: "timer")
-                    .font(.system(size: 9, weight: .semibold))
-                Text("专注中")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-            }
-            .foregroundStyle(accent)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(accent.opacity(0.11)))
         } else if state.hasUncommittedCheckpointBookmark {
             HStack(spacing: 3.5) {
                 Image(systemName: "bookmark.fill")
@@ -236,7 +211,6 @@ public struct NestDashboardView: View {
                         Button {
                             if AntigravityBridgeService.installOrUpdateGlobalPlugin() {
                                 agyPluginInstalled = true
-                                state.onSoundEvent?(.agyComplete)
                                 state.say("✦ Antigravity 全局插件已装好啦喵~", mood: .proud, duration: 3.6)
                             }
                         } label: {
@@ -428,265 +402,39 @@ public struct NestDashboardView: View {
         return state.save.inputMode.detailSubtitle
     }
 
-    // MARK: - 4. Pomodoro Focus & Smart Eye-Care Card
-
-    private var wellnessCard: some View {
-        VStack(spacing: 9) {
-            // Row 1: Multi-Tier Pomodoro Focus (`15 / 25 / 35 / 45 / 60` min) + Live Progress Bar
-            VStack(spacing: 6.5) {
-                HStack(spacing: 8) {
-                    Image(systemName: "timer")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .frame(width: 18)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("番茄专注钟")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                        Text(state.save.dailyPulse.focusSessionsCompleted > 0
-                             ? "今日已完成 \(state.save.dailyPulse.focusSessionsCompleted) 轮专注"
-                             : "自选专注时长，到点醒目弹窗与铃声提醒")
-                            .font(.system(size: 9.5, design: .rounded))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    if state.focusEndAt != nil {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            let rem = state.remainingFocusSeconds(at: context.date) ?? 0
-                            Button {
-                                state.toggleFocusTimer(now: context.date)
-                            } label: {
-                                Text(String(format: "%02d:%02d · 结束", rem / 60, rem % 60))
-                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4.5)
-                                    .background(Capsule().fill(accent))
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } else {
-                        Button {
-                            state.toggleFocusTimer()
-                        } label: {
-                            Text("开启 \(state.save.focusDuration.rawValue):00")
-                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(accent)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4.5)
-                                .background(Capsule().fill(accent.opacity(0.11)))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                if state.focusEndAt != nil {
-                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                        let ratio = state.focusProgressFraction(at: context.date)
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.black.opacity(0.06))
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color(red: 0.94, green: 0.44, blue: 0.46), accent],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: max(ratio > 0.005 ? 6 : 0, geo.size.width * CGFloat(ratio)))
-                            }
-                        }
-                        .frame(height: 4.5)
-                        .padding(.leading, 26)
-                    }
-                } else {
-                    HStack(spacing: 4) {
-                        ForEach(FocusDurationOption.allCases) { option in
-                            let selected = (state.save.focusDuration == option)
-                            Button {
-                                state.selectFocusDuration(option)
-                            } label: {
-                                Text(option.label)
-                                    .font(.system(size: 10, weight: selected ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(selected ? accent : textPrimary.opacity(0.62))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(selected ? Color.white : Color.black.opacity(0.035))
-                                            .overlay(
-                                                Capsule(style: .continuous)
-                                                    .strokeBorder(selected ? accent.opacity(0.32) : .clear, lineWidth: 0.7)
-                                            )
-                                            .shadow(color: .black.opacity(selected ? 0.04 : 0), radius: 1.5, y: 0.5)
-                                    )
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.leading, 26)
-                }
-            }
-
-            Divider()
-
-            // Row 2: Smart Idle-Aware Eye-Care Rest Reminder + Live Progress Bar
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: "leaf.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.24, green: 0.68, blue: 0.44))
-                        .frame(width: 18)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("连续久坐护眼提醒")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
-                        let satMins = Int((state.continuousActiveSeconds / 60.0).rounded(.down))
-                        let limitMins = state.save.restInterval.rawValue
-                        Text(state.save.restReminderEnabled
-                             ? "已连续专注 \(satMins) / \(limitMins) 分钟（离席 5 分重置）"
-                             : "离席满 5 分钟自动重置计时")
-                            .font(.system(size: 9.5, design: .rounded))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        state.save.restInterval = state.save.restInterval.next()
-                        state.persistSave()
-                    } label: {
-                        Text(state.save.restInterval.label)
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(state.save.restReminderEnabled ? accent : .secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.black.opacity(0.05)))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("点击切换连续专注提醒间隔（30 / 45 / 60 分钟）")
-
-                    Toggle("", isOn: Binding(
-                        get: { state.save.restReminderEnabled },
-                        set: {
-                            state.save.restReminderEnabled = $0
-                            if !$0 { state.continuousActiveSeconds = 0 }
-                            state.persistSave()
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                }
-
-                if state.save.restReminderEnabled {
-                    let threshold = Double(max(1, state.save.restInterval.rawValue * 60))
-                    let ratio = min(max(state.continuousActiveSeconds / threshold, 0.0), 1.0)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.black.opacity(0.06))
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: ratio >= 0.78
-                                            ? [Color(red: 0.96, green: 0.64, blue: 0.22), Color(red: 0.90, green: 0.36, blue: 0.32)]
-                                            : [Color(red: 0.32, green: 0.78, blue: 0.56), Color(red: 0.22, green: 0.66, blue: 0.80)],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                                .frame(width: max(ratio > 0.005 ? 6 : 0, geo.size.width * CGFloat(ratio)))
-                        }
-                    }
-                    .frame(height: 4.5)
-                    .padding(.leading, 26)
-                }
-            }
-        }
-        .padding(10.5)
-        .background(cardSurface)
-    }
-
-    // MARK: - 5. Footer Preferences Area (Opacity Percentage Slider + Sound Theme + Reset)
+    // MARK: - 4. Footer Preferences Area (Dual Opacity Sliders + Reset Position)
 
     private var footerRow: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 7) {
-                Image(systemName: "circle.lefthalf.filled")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-
-                Text("透明度")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-
-                Slider(
-                    value: Binding(
-                        get: { Double(state.save.widgetOpacityPercent) },
-                        set: { state.setWidgetOpacityPercent(Int($0.rounded())) }
-                    ),
-                    in: 25...100,
-                    step: 1
+            VStack(spacing: 6) {
+                opacitySliderRow(
+                    icon: "hand.point.up.left",
+                    title: "常规透明度",
+                    isActive: !state.save.clickThroughLocked,
+                    percent: state.save.widgetOpacityPercent,
+                    defaultPercent: 100,
+                    onChange: { state.setWidgetOpacityPercent($0) }
                 )
-                .controlSize(.mini)
-                .tint(accent)
 
-                Button {
-                    state.setWidgetOpacityPercent(100)
-                } label: {
-                    Text("\(state.save.widgetOpacityPercent)%")
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(accent)
-                        .frame(width: 36, alignment: .trailing)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("点击恢复 100% 不透明")
+                Divider()
+
+                opacitySliderRow(
+                    icon: "eye.slash.fill",
+                    title: "穿透透明度",
+                    isActive: state.save.clickThroughLocked,
+                    percent: state.save.clickThroughOpacityPercent,
+                    defaultPercent: 78,
+                    onChange: { state.setClickThroughOpacityPercent($0) }
+                )
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.vertical, 7.5)
             .background(cardSurface)
 
             HStack(spacing: 6) {
-                Text("键音")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                Text("拖动桌宠可自由摆位")
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
-
-                HStack(spacing: 2) {
-                    ForEach(TypingSoundTheme.allCases) { theme in
-                        let selected = (state.save.typingSoundTheme == theme)
-                        Button {
-                            state.save.typingSoundTheme = theme
-                            state.persistSave()
-                            if theme != .off {
-                                state.lastKeyPitchHint = 0.5
-                                state.onSoundEvent?(.typePop)
-                            }
-                        } label: {
-                            Text(theme.shortLabel)
-                                .font(.system(size: 10, weight: selected ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(selected ? accent : textPrimary.opacity(0.62))
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(selected ? Color.white : .clear)
-                                        .shadow(color: .black.opacity(selected ? 0.05 : 0), radius: 1.5, y: 0.5)
-                                )
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(Capsule(style: .continuous).fill(Color.black.opacity(0.045)))
 
                 Spacer(minLength: 4)
 
@@ -703,6 +451,59 @@ public struct NestDashboardView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 3)
+        }
+    }
+
+    private func opacitySliderRow(
+        icon: String,
+        title: String,
+        isActive: Bool,
+        percent: Int,
+        defaultPercent: Int,
+        onChange: @escaping (Int) -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(isActive ? accent : .secondary)
+                .frame(width: 14)
+
+            Text(title)
+                .font(.system(size: 10.5, weight: isActive ? .bold : .medium, design: .rounded))
+                .foregroundStyle(isActive ? textPrimary : .secondary)
+                .lineLimit(1)
+
+            if isActive {
+                Text("当前")
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(accent.opacity(0.12)))
+            }
+
+            Slider(
+                value: Binding(
+                    get: { Double(percent) },
+                    set: { onChange(Int($0.rounded())) }
+                ),
+                in: 25...100,
+                step: 1
+            )
+            .controlSize(.mini)
+            .tint(isActive ? accent : Color.gray.opacity(0.55))
+
+            Button {
+                onChange(defaultPercent)
+            } label: {
+                Text("\(percent)%")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isActive ? accent : .secondary)
+                    .frame(width: 34, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击恢复默认 \(defaultPercent)%")
         }
     }
 

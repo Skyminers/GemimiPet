@@ -25,7 +25,7 @@ public enum CompanionInputMode: String, Codable, CaseIterable, Identifiable {
     public var detailSubtitle: String {
         switch self {
         case .keyboardOnly: return "仅响应物理键盘敲击，屏蔽 Antigravity 动作与播报"
-        case .antigravityOnly: return "仅守望 Antigravity 状态与完工风铃，忽略个人键盘"
+        case .antigravityOnly: return "仅守望 Antigravity 实时状态，忽略个人键盘"
         case .both: return "同时响应个人键盘与 Antigravity（手指敲字优先跟手）"
         }
     }
@@ -88,6 +88,7 @@ public struct FloatingPopup: Identifiable, Equatable {
     public enum Style: Equatable {
         case heart
         case musicNote(alt: Bool)
+        case sleepZzz(alt: Bool)
     }
     public let id = UUID()
     public let style: Style
@@ -103,65 +104,14 @@ public struct FloatingPopup: Identifiable, Equatable {
     }
 }
 
-public enum WellnessReminderAlert: Equatable, Identifiable {
-    case pomodoroCompleted(completedToday: Int, minutes: Int = 25)
-    case sedentaryRestDue(minutes: Int)
-
-    public var id: String {
-        switch self {
-        case let .pomodoroCompleted(n, m): return "pomodoro-\(n)-\(m)"
-        case let .sedentaryRestDue(m): return "rest-\(m)"
-        }
-    }
-
-    public var title: String {
-        switch self {
-        case let .pomodoroCompleted(_, m): return "🍅 \(m) 分钟专注圆满达成"
-        case let .sedentaryRestDue(m): return "🌿 已连续久坐 \(m) 分钟"
-        }
-    }
-
-    public var subtitle: String {
-        switch self {
-        case let .pomodoroCompleted(n, _): return "今日第 \(n) 轮达成，伸个懒腰放松 5 分钟吧✦"
-        case .sedentaryRestDue: return "起身喝口水、远眺 20 秒让眼睛歇歇吧✦"
-        }
-    }
-
-    public var menuBarLabel: String {
-        switch self {
-        case .pomodoroCompleted: return " 🍅 完工"
-        case .sedentaryRestDue: return " 🌿 歇眼"
-        }
-    }
-}
-
 public struct SavePayload: Codable {
     public var dailyPulse: DailyPulseStats = DailyPulseStats()
     public var totalKeystrokes: Int = 0
 
     public var inputMode: CompanionInputMode = .both
-    public var soundMuted: Bool = false
-    public var typingSoundTheme: TypingSoundTheme = .off
     public var clickThroughLocked: Bool = false
     public var widgetOpacityPercent: Int = 100
-
-    public var typingSoundEnabled: Bool {
-        get { typingSoundTheme != .off }
-        set {
-            if newValue {
-                if typingSoundTheme == .off {
-                    typingSoundTheme = .creamyThock
-                }
-            } else {
-                typingSoundTheme = .off
-            }
-        }
-    }
-
-    public var restReminderEnabled: Bool = true
-    public var restInterval: RestIntervalOption = .fortyFive
-    public var focusDuration: FocusDurationOption = .twentyFive
+    public var clickThroughOpacityPercent: Int = 78
 
     public var petNickname: String = "哈基米"
     public var lastSavedAt: Date = Date()
@@ -170,8 +120,7 @@ public struct SavePayload: Codable {
 
     enum CodingKeys: String, CodingKey {
         case dailyPulse, totalKeystrokes
-        case inputMode, soundMuted, typingSoundTheme, typingSoundEnabled, clickThroughLocked, widgetOpacityPercent
-        case restReminderEnabled, restInterval, focusDuration
+        case inputMode, clickThroughLocked, widgetOpacityPercent, clickThroughOpacityPercent
         case petNickname, lastSavedAt
     }
 
@@ -203,21 +152,11 @@ public struct SavePayload: Codable {
             self.inputMode = defaults.inputMode
         }
 
-        self.soundMuted = try c.decodeIfPresent(Bool.self, forKey: .soundMuted) ?? defaults.soundMuted
-        if let explicitTheme = try c.decodeIfPresent(TypingSoundTheme.self, forKey: .typingSoundTheme) {
-            self.typingSoundTheme = explicitTheme
-        } else if let legacyTypingSound = try c.decodeIfPresent(Bool.self, forKey: .typingSoundEnabled) {
-            self.typingSoundTheme = legacyTypingSound ? .creamyThock : .off
-        } else {
-            self.typingSoundTheme = defaults.typingSoundTheme
-        }
         self.clickThroughLocked = try c.decodeIfPresent(Bool.self, forKey: .clickThroughLocked) ?? defaults.clickThroughLocked
         let decodedOpacity = try c.decodeIfPresent(Int.self, forKey: .widgetOpacityPercent) ?? defaults.widgetOpacityPercent
         self.widgetOpacityPercent = min(max(decodedOpacity, 25), 100)
-
-        self.restReminderEnabled = try c.decodeIfPresent(Bool.self, forKey: .restReminderEnabled) ?? true
-        self.restInterval = try c.decodeIfPresent(RestIntervalOption.self, forKey: .restInterval) ?? .fortyFive
-        self.focusDuration = try c.decodeIfPresent(FocusDurationOption.self, forKey: .focusDuration) ?? .twentyFive
+        let decodedClickThroughOpacity = try c.decodeIfPresent(Int.self, forKey: .clickThroughOpacityPercent) ?? defaults.clickThroughOpacityPercent
+        self.clickThroughOpacityPercent = min(max(decodedClickThroughOpacity, 25), 100)
 
         self.petNickname = try c.decodeIfPresent(String.self, forKey: .petNickname) ?? defaults.petNickname
         self.lastSavedAt = try c.decodeIfPresent(Date.self, forKey: .lastSavedAt) ?? defaults.lastSavedAt
@@ -228,14 +167,9 @@ public struct SavePayload: Codable {
         try c.encode(dailyPulse, forKey: .dailyPulse)
         try c.encode(totalKeystrokes, forKey: .totalKeystrokes)
         try c.encode(inputMode, forKey: .inputMode)
-        try c.encode(soundMuted, forKey: .soundMuted)
-        try c.encode(typingSoundTheme, forKey: .typingSoundTheme)
-        try c.encode(typingSoundEnabled, forKey: .typingSoundEnabled)
         try c.encode(clickThroughLocked, forKey: .clickThroughLocked)
         try c.encode(widgetOpacityPercent, forKey: .widgetOpacityPercent)
-        try c.encode(restReminderEnabled, forKey: .restReminderEnabled)
-        try c.encode(restInterval, forKey: .restInterval)
-        try c.encode(focusDuration, forKey: .focusDuration)
+        try c.encode(clickThroughOpacityPercent, forKey: .clickThroughOpacityPercent)
         try c.encode(petNickname, forKey: .petNickname)
         try c.encode(lastSavedAt, forKey: .lastSavedAt)
     }
@@ -254,18 +188,25 @@ public final class GameState: ObservableObject {
 
     @Published public var currentMood: HakimiMood = .happy
     @Published public var activeExpression: FacialExpression = .neutral
+    /// True whenever Hakimi's hand is resting on her cheek (`.pout` / `.hiss`), blocking autonomous AI keystrokes & stray keycap glow.
+    public var isHandsOffKeyboard: Bool {
+        currentMood == .hiss || currentMood == .cpuOverheat || activeExpression == .pout
+    }
+
+    /// True while Hakimi is peacefully dozing with closed eyes after extended idle (`5+ min`).
+    @Published public var isCozyDozing: Bool = false
     public var moodOverrideUntil: Date?
+    public var explicitExpressionLock: (expression: FacialExpression, until: Date)?
 
     @Published public var speechBubble: String?
     public var speechExpiresAt: Date?
     @Published public var isDropTargeted: Bool = false
     @Published public var pendingDropOffer: StardustDropOffer?
 
-    // Typing Rhythm, Pitch Hint & Media Groove
+    // Typing Rhythm & Media Groove
     @Published public var typingCombo: Int = 0
     public var lastKeystrokeAt: Date?
     public var lastUserKeystrokeAt: Date?
-    public var lastKeyPitchHint: Double = 0.5
     @Published public var hasInputPermission: Bool = false
     @Published public var isGroovingToMusic: Bool = false
 
@@ -295,18 +236,13 @@ public final class GameState: ObservableObject {
     public var onInputModeChanged: ((CompanionInputMode) -> Void)?
     public var onActiveWorkspacePathChanged: ((String) -> Void)?
 
-    // MARK: - Pomodoro Focus, Living Drink Prop, Git Pulse & Circadian Ambient State
-    @Published public var focusEndAt: Date?
-    @Published public var focusDurationTotal: TimeInterval = GameState.defaultPomodoroSeconds
-    @Published public var activeWellnessAlert: WellnessReminderAlert?
-    public var wellnessAlertExpiresAt: Date?
+    // MARK: - Living Drink Prop, Git Pulse & Circadian Ambient State
     @Published public var drinkFillLevel: Float = 1.0
     @Published public var isGitRepoTracked: Bool = false
     @Published public var hasUncommittedCheckpointBookmark: Bool = false
     public var keystrokesSinceLastCommit: Int = 0
     public var flowSecondsSinceLastCommit: Double = 0
     public var didWhisperCommitCheckpointInCycle: Bool = false
-    @Published public var continuousActiveSeconds: Double = 0
     public var idleGapSeconds: Double = 0
 
     nonisolated public static let gitCheckpointFlowSecondsThreshold: Double = 45 * 60
@@ -357,10 +293,8 @@ public final class GameState: ObservableObject {
     private var recentPokeTimestamps: [Date] = []
 
     private let saveFileURL: URL?
-    public var onSoundEvent: ((SoundEffectKind) -> Void)?
 
-    nonisolated public static let defaultPomodoroSeconds: TimeInterval = 25 * 60
-    /// Stepping away for >= 5 minutes counts as a natural break and resets continuous sitting time!
+    /// Stepping away for >= 5 minutes refills the desk drink automatically!
     nonisolated public static let naturalBreakResetSeconds: Double = 5 * 60
 
     public init(saveFileURL: URL? = GameState.defaultSaveURL(), loadExisting: Bool = true) {
@@ -431,7 +365,6 @@ public final class GameState: ObservableObject {
         subagentTickerIndex += 1
         if manual {
             carouselHoldUntil = now.addingTimeInterval(Self.carouselManualHoldDuration)
-            onSoundEvent?(.pop)
         }
     }
 
@@ -693,95 +626,49 @@ public final class GameState: ObservableObject {
         persistSave()
     }
 
+    public func setClickThroughOpacityPercent(_ percent: Int) {
+        let clamped = min(max(percent, 25), 100)
+        guard save.clickThroughOpacityPercent != clamped else { return }
+        save.clickThroughOpacityPercent = clamped
+        persistSave()
+    }
+
     public var effectiveWidgetOpacity: Double {
-        let base = Double(min(max(save.widgetOpacityPercent, 25), 100)) / 100.0
-        return save.clickThroughLocked ? max(0.22, base * 0.78) : base
+        let activePercent = save.clickThroughLocked ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
+        return Double(min(max(activePercent, 25), 100)) / 100.0
     }
 
-    // MARK: - Pomodoro Focus Session & Prominent Wellness Alerts
-
-    public func presentWellnessAlert(_ alert: WellnessReminderAlert, duration: TimeInterval = 32.0, now: Date = Date()) {
-        activeWellnessAlert = alert
-        wellnessAlertExpiresAt = now.addingTimeInterval(duration)
-    }
-
-    public func dismissWellnessAlert() {
-        activeWellnessAlert = nil
-        wellnessAlertExpiresAt = nil
-    }
-
-    public func snoozeSedentaryReminder(minutes: Int = 10) {
-        let threshold = Double(save.restInterval.rawValue * 60)
-        continuousActiveSeconds = max(0, threshold - Double(minutes * 60))
-        dismissWellnessAlert()
-        onSoundEvent?(.pop)
-        say("收到，\(minutes) 分钟后再提醒你起身活动喵~", mood: .happy, duration: 2.8)
-    }
-
-    public func acknowledgeSedentaryBreakAndRefill(now: Date = Date(), calendar: Calendar = .current) {
-        continuousActiveSeconds = 0
-        dismissWellnessAlert()
-        handleCozyMugClick(now: now, calendar: calendar)
-    }
-
-    public func isFocusTimerRunning(at now: Date = Date()) -> Bool {
-        if let end = focusEndAt {
-            return end > now
-        }
-        return false
-    }
-
-    public func remainingFocusSeconds(at now: Date = Date()) -> Int? {
-        guard let end = focusEndAt else { return nil }
-        let rem = Int(ceil(end.timeIntervalSince(now)))
-        return rem > 0 ? rem : nil
-    }
-
-    public func focusProgressFraction(at now: Date = Date()) -> Double {
-        guard let rem = remainingFocusSeconds(at: now), focusDurationTotal > 0 else { return 0 }
-        return min(max(1.0 - Double(rem) / focusDurationTotal, 0.0), 1.0)
-    }
-
-    public func selectFocusDuration(_ option: FocusDurationOption) {
-        guard save.focusDuration != option else { return }
-        save.focusDuration = option
-        persistSave()
-    }
-
-    public func startFocusTimer(option: FocusDurationOption, now: Date = Date()) {
-        save.focusDuration = option
-        persistSave()
-        focusEndAt = nil
-        toggleFocusTimer(duration: option.durationSeconds, now: now)
-    }
-
-    public func toggleFocusTimer(duration: TimeInterval? = nil, now: Date = Date()) {
-        if isFocusTimerRunning(at: now) {
-            focusEndAt = nil
-            onSoundEvent?(.pop)
-            say("已结束本轮专注计时，随时再出发喵~", mood: .idle, duration: 2.6)
+    public func previewMicroExpression(_ expression: FacialExpression, duration: TimeInterval = 5.5, now: Date = Date()) {
+        isCozyDozing = false
+        explicitExpressionLock = (expression, now.addingTimeInterval(duration))
+        moodOverrideUntil = now.addingTimeInterval(duration)
+        if expression == .pout {
+            currentMood = .hiss
+            tapHand = .none
+            tapHandReleaseAt = nil
+            live2dBridge.releaseTapHand()
         } else {
-            dismissWellnessAlert()
-            let chosenSeconds = max(1, duration ?? save.focusDuration.durationSeconds)
-            let chosenMins = max(1, Int((chosenSeconds / 60.0).rounded()))
-            focusDurationTotal = chosenSeconds
-            focusEndAt = now.addingTimeInterval(chosenSeconds)
-            triggerSpringImpulse(scaleX: 1.05, scaleY: 0.95)
-            onSoundEvent?(.pop)
-            say("\(chosenMins) 分钟专注开启，本喵在桌角安静陪你推进", mood: .happy, duration: 3.4)
-            activeExpression = .playfulWink
-            live2dBridge.setContextExpression(.playfulWink)
-            live2dBridge.flashExpression(.playfulWink, duration: 2.8)
+            currentMood = .happy
         }
+        activeExpression = expression
+        live2dBridge.setContextExpression(expression)
+        live2dBridge.flashExpression(expression, duration: Float(duration))
+    }
+
+    public func handleCrownPetStroke(now: Date = Date()) {
+        isCozyDozing = false
+        live2dBridge.triggerEarFlutter(.both)
+        live2dBridge.flashExpression(.happySmile, duration: 2.6)
+        popups.append(FloatingPopup(style: .heart, x: 0.52, y: 0.22, createdAt: now))
     }
 
     public func handleCozyMugClick(now: Date = Date(), calendar: Calendar = .current) {
+        isCozyDozing = false
         let wasLow = (drinkFillLevel < 0.75)
         drinkFillLevel = 1.0
         live2dBridge.setDrinkFillLevel(1.0)
         live2dBridge.playSignatureMotion(.drinkRefillSavor)
         popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24, createdAt: now))
-        onSoundEvent?(.cozySip)
         let circadian = Self.evaluateCircadianAmbient(for: now, calendar: calendar)
         if circadian.chamomileTeaBlend > 0.5 {
             say(wasLow ? "夜深啦，帮你重新续满热呼呼的无咖啡因洋甘菊星光茶喵✦" : "咪~ 深夜喝口温润洋甘菊茶，不伤神还暖胃哦~", mood: .happy, duration: 3.6)
@@ -801,17 +688,17 @@ public final class GameState: ObservableObject {
 
     public static func expression(for mood: HakimiMood) -> FacialExpression {
         switch mood {
-        case .happy, .eating:
+        case .happy:
             return .happySmile
         case .proud:
             return .starryAwe
         case .blush:
             return .shyBlush
-        case .typing, .gardening:
+        case .typing:
             return .curiousFocus
-        case .sleeping, .hungry:
+        case .sleeping:
             return .cozyPeace
-        case .hiss, .cpuOverheat, .squished, .dragged:
+        case .hiss, .cpuOverheat:
             return .pout
         case .idle:
             return .neutral
@@ -819,6 +706,20 @@ public final class GameState: ObservableObject {
     }
 
     public func refreshBaselineExpression(now: Date = Date(), calendar: Calendar = .current) {
+        if moodOverrideUntil == nil {
+            explicitExpressionLock = nil
+        }
+        if let lock = explicitExpressionLock {
+            if now < lock.until {
+                if activeExpression != lock.expression {
+                    activeExpression = lock.expression
+                }
+                live2dBridge.setContextExpression(lock.expression)
+                return
+            } else {
+                explicitExpressionLock = nil
+            }
+        }
         if let lockUntil = moodOverrideUntil, now < lockUntil {
             let lockedExpr = Self.expression(for: currentMood)
             if activeExpression != lockedExpr {
@@ -851,6 +752,7 @@ public final class GameState: ObservableObject {
         speechExpiresAt = now.addingTimeInterval(duration)
         live2dBridge.notifySpeechStarted(duration: Float(duration))
         if let mood {
+            explicitExpressionLock = nil
             currentMood = mood
             moodOverrideUntil = now.addingTimeInterval(duration)
             let expr = Self.expression(for: mood)
@@ -890,7 +792,6 @@ public final class GameState: ObservableObject {
     public func presentDropOffer(_ offer: StardustDropOffer) {
         pendingDropOffer = offer
         live2dBridge.playSignatureMotion(.dropReceivedInspect)
-        onSoundEvent?(.pop)
     }
 
     public func executeDropPurifyCopy(now: Date = Date()) {
@@ -917,7 +818,6 @@ public final class GameState: ObservableObject {
                 )
             )
         }
-        onSoundEvent?(.agyComplete)
         say("✦ 已净化写入剪贴板（\(offer.shortSummary)）喵~", mood: .proud, duration: 3.6)
     }
 
@@ -945,9 +845,11 @@ public final class GameState: ObservableObject {
                 )
             )
         }
-        onSoundEvent?(.agyComplete)
         let hint = activated ? "已唤起 Antigravity，直接 ⌘V 发送喵✦" : "排查 Prompt 已复制，切到 Antigravity 粘贴即可喵✦"
-        say(hint, mood: .happy, duration: 4.0)
+        say(hint, mood: nil, duration: 4.0)
+        explicitExpressionLock = (.playfulWink, now.addingTimeInterval(2.6))
+        moodOverrideUntil = now.addingTimeInterval(2.6)
+        currentMood = .happy
         activeExpression = .playfulWink
         live2dBridge.setContextExpression(.playfulWink)
         live2dBridge.flashExpression(.playfulWink, duration: 2.6)
@@ -955,34 +857,44 @@ public final class GameState: ObservableObject {
 
     public func handlePetClickOrPoke() {
         let now = Date()
+        isCozyDozing = false
         recentPokeTimestamps = recentPokeTimestamps.filter { now.timeIntervalSince($0) < 2.4 }
         recentPokeTimestamps.append(now)
 
         if recentPokeTimestamps.count >= 4 {
-            // 4+ rapid pokes -> Tsundere puffed-cheek pout!
+            // 4+ rapid pokes -> Authentic hand-drawn tsundere puffed-cheek pout (clears any active keyboard tap immediately!)
             recentPokeTimestamps.removeAll()
+            tapHand = .none
+            tapHandReleaseAt = nil
+            live2dBridge.releaseTapHand()
             triggerSpringImpulse(scaleX: 0.96, scaleY: 1.05)
-            onSoundEvent?(.hiss)
             say(DialogueBank.randomLine(for: .hiss), mood: .hiss, duration: 3.6)
         } else if recentPokeTimestamps.count == 3 {
             // 3rd pet -> Bashful rosy shy blush!
             triggerSpringImpulse(scaleX: 1.02, scaleY: 0.98)
             popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24))
-            onSoundEvent?(.purr)
             say(DialogueBank.randomLine(for: .blush), mood: .blush, duration: 3.2)
         } else {
-            // 1st–2nd gentle pet -> Warm happy crescent laugh, playful wink, or starry-eyed pride!
+            // 1st gentle pet -> Happy smile & lively ear flutter! 2nd -> Playful wink!
             triggerSpringImpulse(scaleX: 1.04, scaleY: 0.96)
             popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24))
-            onSoundEvent?(.purr)
             if recentPokeTimestamps.count == 2 {
-                say(DialogueBank.randomLine(for: .happy), mood: .happy, duration: 3.0)
+                say(DialogueBank.randomLine(for: .happy), mood: nil, duration: 3.0)
+                explicitExpressionLock = (.playfulWink, now.addingTimeInterval(2.8))
+                moodOverrideUntil = now.addingTimeInterval(2.8)
+                currentMood = .happy
                 activeExpression = .playfulWink
                 live2dBridge.setContextExpression(.playfulWink)
                 live2dBridge.flashExpression(.playfulWink, duration: 2.8)
             } else {
                 let targetMood: HakimiMood = Bool.random() ? .happy : .proud
-                say(DialogueBank.randomLine(for: targetMood), mood: targetMood, duration: 3.0)
+                say(DialogueBank.randomLine(for: targetMood), mood: nil, duration: 3.0)
+                explicitExpressionLock = (.happySmile, now.addingTimeInterval(2.6))
+                moodOverrideUntil = now.addingTimeInterval(2.6)
+                currentMood = targetMood
+                activeExpression = .happySmile
+                live2dBridge.setContextExpression(.happySmile)
+                live2dBridge.flashExpression(.happySmile, duration: 2.6)
             }
         }
     }

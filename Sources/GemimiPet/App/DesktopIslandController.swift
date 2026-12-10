@@ -109,6 +109,8 @@ public final class DesktopIslandController {
     private var cancellables = Set<AnyCancellable>()
     private var dragMouseStart: NSPoint?
     private var dragPanelStart: NSPoint?
+    private var lastAppliedClickThrough: Bool?
+    private var lastAppliedAlpha: CGFloat = -1
 
     private let savedOriginXKey = "GemimiPet.CompactOriginX"
     private let savedOriginYKey = "GemimiPet.CompactOriginY"
@@ -183,13 +185,42 @@ public final class DesktopIslandController {
         panel.contentView = container
 
         state.$save
-            .map(\.clickThroughLocked)
-            .removeDuplicates()
-            .sink { [weak self] locked in
-                self?.panel.ignoresMouseEvents = locked
-                self?.dragContainerView.isClickThroughEnabled = locked
+            .sink { [weak self] save in
+                self?.syncPanelInteractionAndOpacity(for: save)
             }
             .store(in: &cancellables)
+    }
+
+    private func syncPanelInteractionAndOpacity(for save: SavePayload) {
+        let locked = save.clickThroughLocked
+        let activePercent = locked ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
+        let clampedPercent = min(max(activePercent, 25), 100)
+        let targetAlpha = CGFloat(clampedPercent) / 100.0
+
+        let isInitialSync = (lastAppliedClickThrough == nil)
+        let modeChanged = (lastAppliedClickThrough != locked)
+        let alphaChanged = abs(lastAppliedAlpha - targetAlpha) >= 0.001
+
+        guard isInitialSync || modeChanged || alphaChanged else { return }
+
+        lastAppliedClickThrough = locked
+        lastAppliedAlpha = targetAlpha
+
+        panel.ignoresMouseEvents = locked
+        dragContainerView.isClickThroughEnabled = locked
+
+        if !isInitialSync && modeChanged {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                self.panel.animator().alphaValue = targetAlpha
+            }
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                self.panel.animator().alphaValue = targetAlpha
+            }
+            panel.alphaValue = targetAlpha
+        }
     }
 
     public func show() {

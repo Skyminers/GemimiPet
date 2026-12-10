@@ -24,8 +24,6 @@ final class AntigravityBridgeTests: XCTestCase {
         }
 
         state.setInputMode(.both)
-        var emittedSounds: [SoundEffectKind] = []
-        state.onSoundEvent = { emittedSounds.append($0) }
 
         bridge.start()
         XCTAssertTrue(FileManager.default.fileExists(atPath: bridge.listeningFlagURL.path))
@@ -74,10 +72,9 @@ final class AntigravityBridgeTests: XCTestCase {
         }
         bridge.drainPendingEvents()
         XCTAssertEqual(state.live2dBridge.currentAIMode, .scanning)
-        XCTAssertEqual(emittedSounds.last, .agyAlert)
         XCTAssertEqual(state.currentMood, .cpuOverheat)
 
-        // 3. Stop (NO_TOOL_CALL, fullyIdle: true) -> resets AI mode to `.none`, plays `.agyComplete` wind chime & proud bubble
+        // 3. Stop (NO_TOOL_CALL, fullyIdle: true) -> resets AI mode to `.none` & proud bubble
         let stopLine = #"{"hookEventName":"Stop","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"],"terminationReason":"NO_TOOL_CALL","fullyIdle":true}\#n"#
         if let handle = try? FileHandle(forWritingTo: bridge.eventsFileURL) {
             _ = try? handle.seekToEnd()
@@ -87,7 +84,6 @@ final class AntigravityBridgeTests: XCTestCase {
         bridge.drainPendingEvents()
         XCTAssertEqual(state.agyActivity, .idle)
         XCTAssertEqual(state.live2dBridge.currentAIMode, .none)
-        XCTAssertEqual(emittedSounds.last, .agyComplete)
         XCTAssertTrue(state.speechBubble?.contains("完工") == true)
 
         // 4. Session TTL auto-expiration safety
@@ -106,9 +102,6 @@ final class AntigravityBridgeTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        var emittedSounds: [SoundEffectKind] = []
-        state.onSoundEvent = { emittedSounds.append($0) }
-
         // MODE 1: `.keyboardOnly` -> user keyboard works; Antigravity events are completely ignored
         state.setInputMode(.keyboardOnly)
         brain.handleUserKeyImpact(KeyZoneImpact.fromHIDUsage(0x04)) // 'A'
@@ -118,7 +111,6 @@ final class AntigravityBridgeTests: XCTestCase {
         bridge.processPayload(AntigravityHookPayload(hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", fullyIdle: true))
         XCTAssertEqual(state.agyActivity, .idle)
         XCTAssertEqual(state.live2dBridge.currentAIMode, .none)
-        XCTAssertFalse(emittedSounds.contains(.agyComplete))
 
         // MODE 2: `.antigravityOnly` -> user keyboard is completely ignored; Antigravity continuous cadence drives taps!
         state.setInputMode(.antigravityOnly)
@@ -130,9 +122,9 @@ final class AntigravityBridgeTests: XCTestCase {
 
         bridge.processPayload(AntigravityHookPayload(hookEventName: "PreInvocation", workspacePaths: ["/tmp/Demo"]))
         XCTAssertEqual(state.agyActivity, .thinking(workspace: "Demo"))
-        // Step through 25 beats of organic 8-act choreography -> spawns cyan starlight & varies poses!
+        // Step through 45 beats of organic 8-act choreography -> spawns cyan starlight & varies poses deterministically!
         state.starlightParticles.removeAll()
-        for _ in 0..<25 {
+        for _ in 0..<45 {
             brain.fireAICadenceStep()
         }
         XCTAssertGreaterThanOrEqual(state.starlightParticles.count, 5)

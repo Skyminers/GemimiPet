@@ -32,13 +32,10 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-# Copy sprite assets, Antigravity plugin reference bundle & SwiftPM resource bundle
+# Copy sprite assets & Antigravity plugin reference bundle (SpriteCatalog loads straight from Bundle.main/Contents/Resources)
 cp Sources/GemimiPet/Resources/*.png "${RESOURCES_DIR}/"
 mkdir -p "${RESOURCES_DIR}/antigravity-plugin"
 cp -R integrations/antigravity/gemimi-pet "${RESOURCES_DIR}/antigravity-plugin/"
-if [[ -d "${BIN_DIR}/${APP_NAME}_${APP_NAME}.bundle" ]]; then
-    cp -R "${BIN_DIR}/${APP_NAME}_${APP_NAME}.bundle" "${RESOURCES_DIR}/"
-fi
 
 # Generate macOS AppIcon.icns from character portrait
 echo "🎨 Generating AppIcon.icns..."

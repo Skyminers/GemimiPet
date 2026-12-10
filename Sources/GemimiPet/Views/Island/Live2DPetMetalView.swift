@@ -82,7 +82,7 @@ public struct SignatureMotionSample: Equatable {
 /// Direct zero-latency bridge from `GardenerBrain` straight into the Metal `MTKView` coordinator.
 @MainActor
 public final class Live2DAnimationBridge {
-    fileprivate weak var coordinator: Live2DPetMetalView.Coordinator?
+    internal weak var coordinator: Live2DPetMetalView.Coordinator?
     public private(set) var currentAIMode: AIChoreographyMode = .none
     public private(set) var currentHoloMode: HoloScreenMode = .hidden
     public private(set) var currentContextExpression: FacialExpression = .neutral
@@ -95,8 +95,8 @@ public final class Live2DAnimationBridge {
 
     public init() {}
 
-    public func notifyKeyTap(hand: TapHand, intensity: Float = 1.0) {
-        coordinator?.receiveDirectKeyTap(hand: hand, intensity: intensity)
+    public func notifyKeyTap(hand: TapHand, intensity: Float = 1.0, keySpotX: Float? = nil) {
+        coordinator?.receiveDirectKeyTap(hand: hand, intensity: intensity, keySpotX: keySpotX)
     }
 
     public func notifyPokeOrPet() {
@@ -200,14 +200,28 @@ public final class Live2DAnimationBridge {
         coordinator?.setDropHoverAnticipation(active)
     }
 
-    public func notifyMusicBoxPitchSway(pitchHint: Float, isChordResolve: Bool) {
-        coordinator?.receiveMusicBoxPitchSway(pitchHint: pitchHint, isChordResolve: isChordResolve)
+    public func notifyPetStroke(normalizedX: Float) {
+        coordinator?.receivePetStroke(normalizedX: normalizedX)
     }
 }
 
 struct TailVertex {
     var position: SIMD2<Float> // Metal NDC [-1, 1] x [-1, 1]
     var uv: SIMD2<Float>       // Texture UV [0, 1] x [0, 1]
+}
+
+private struct DetachedPartUniforms {
+    var neckPivotX: Float
+    var neckPivotY: Float
+    var headTiltAngle: Float
+    var bodyVertOffset: Float
+    var partPivotX: Float
+    var partPivotY: Float
+    var partAngle: Float
+    var parallaxX: Float
+    var parallaxY: Float
+    var nightAmbient: Float
+    var partAlpha: Float
 }
 
 private struct CharacterUniforms {
@@ -253,6 +267,24 @@ private struct CharacterUniforms {
     var wisp2Y: Float
     var wisp2Alpha: Float
     var wisp2Kind: Float
+    // v1.4 Multi-Layer 2.5D Live2D Face/Ear Rig & Artist Typing Uniforms
+    var headYaw: Float
+    var headPitch: Float
+    var chordActive: Float
+    var useParametricEyeRig: Float
+    var upperLidDropL: Float
+    var upperLidDropR: Float
+    var lowerLidLiftL: Float
+    var lowerLidLiftR: Float
+    var lidSlantL: Float
+    var lidSlantR: Float
+    var browLiftL: Float
+    var browLiftR: Float
+    var browTiltL: Float
+    var browTiltR: Float
+    var pupilScale: Float
+    var mouthSmirk: Float
+    var useDetachedEars: Float
 }
 
 public final class PassthroughMTKView: MTKView {
@@ -289,7 +321,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         mtkView.framebufferOnly = false
         mtkView.colorPixelFormat = .bgra8Unorm
         mtkView.clearColor = MTLClearColorMake(0, 0, 0, 0)
-        mtkView.preferredFramesPerSecond = 36
+        mtkView.preferredFramesPerSecond = Coordinator.resolvedDisplayFPS(for: mtkView)
         mtkView.isPaused = false
         mtkView.enableSetNeedsDisplay = false
 
@@ -328,9 +360,12 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         let device: MTLDevice?
         private let commandQueue: MTLCommandQueue?
         private var tailPipeline: MTLRenderPipelineState?
+        private var detachedPartPipeline: MTLRenderPipelineState?
         private var charPipeline: MTLRenderPipelineState?
         private var samplerState: MTLSamplerState?
         private var textures: [SpriteName: MTLTexture] = [:]
+        private var earStrippedTextures: [SpriteName: MTLTexture] = [:]
+        private var layerTextures: [Live2DLayerAsset: MTLTexture] = [:]
         private weak var hostedView: MTKView?
 
         var baseMoodPose: SpriteName = .idle
@@ -386,24 +421,57 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var transitionFromFace: FacialExpression = .neutral
         private var pendingFace: FacialExpression?
         private var faceSwitchProgress: Float = 1.0
-        private let faceSwitchDuration: Float = 0.21
-        private let faceSwitchApex: Float = 0.38
+        private var faceSwitchDuration: Float = 0.34
+        private let faceSwitchApex: Float = 0.40
 
         private var cheekWarmthPos: Float = 0.10
         private var emotionHeadLiftPos: Float = 0.0
 
-        // Crisp Single-Pose Body State (zero ghosted 4-arm crossfades!)
+        // Crisp Single-Pose Artist Typing & Simultaneous Chord Timers (`< 65ms` dual-hand chord detection)
         private var typingOverridePose: SpriteName?
         private var typingHoldRemaining: Float = 0
         private var sameHandLiftRemaining: Float = 0
         private var displayedPose: SpriteName = .idle
+        private var lastTapTimeL: Float = -10.0
+        private var lastTapTimeR: Float = -10.0
+        private var petStrokeBiasX: Float = 0
+        private var petStrokeHold: Float = 0
+
+        private var hasDetachedEarAssets: Bool {
+            layerTextures[.bodyNoEars] != nil
+                && layerTextures[.earLeft] != nil
+                && layerTextures[.earRight] != nil
+                && layerTextures[.ahoge] != nil
+                && detachedPartPipeline != nil
+        }
+
+        // Smooth 2.5D Head Yaw / Pitch & Continuous Live2D Parametric Micro-Expression Rig State
+        private var headYawPos: Float = 0
+        private var headPitchPos: Float = 0
+        private var rigUpperLidL: Float = 0
+        private var rigUpperLidR: Float = 0
+        private var rigLowerLidL: Float = 0
+        private var rigLowerLidR: Float = 0
+        private var rigLidSlantL: Float = 0
+        private var rigLidSlantR: Float = 0
+        private var rigBrowLiftL: Float = 0
+        private var rigBrowLiftR: Float = 0
+        private var rigBrowTiltL: Float = 0
+        private var rigBrowTiltR: Float = 0
+        private var rigPupilScale: Float = 1.0
+        private var rigMouthSmirk: Float = 0
+        private var earBaseAngleL: Float = 0
+        private var earBaseAngleR: Float = 0
+        private var ahogeAnglePos: Float = 0
+        private var ahogeAngleVel: Float = 0
+        private var cursorProximityPos: Float = 0
 
         private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
         private var elapsedTime: Float = 0
 
-        // Autonomous Idle Soul (gives her calm living presence even when nobody is typing!)
+        // Autonomous Idle Soul (serene, low-distraction desk companion presence!)
         private var idleSoulMood: IdleSoulMood = .cursorFollow
-        private var idleSoulCountdown: Float = 6.5
+        private var idleSoulCountdown: Float = 22.0
         private var prevMouseLocation: NSPoint = NSEvent.mouseLocation
         private var timeSinceMouseMoved: Float = 0
 
@@ -420,9 +488,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
         private var isDropHovering: Bool = false
         private var dropHoverBlend: Float = 0
-
-        private var musicBoxSwayPos: Float = 0
-        private var musicBoxSwayHold: Float = 0
+        private var fpsSyncCountdown: Float = 1.0
 
         private var activeSignatureMotion: SignatureMotionKind?
         private var signatureElapsed: Float = 0
@@ -457,16 +523,16 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var earVelL: Float = 0
         private var earPosR: Float = 0
         private var earVelR: Float = 0
-        private var nextEarTwitchCountdown: Float = 6.5
+        private var nextEarTwitchCountdown: Float = 20.0
 
         private var keyGlow: Float = 0
 
-        // Hypnotic, Slow Feline S-Curve Tail State
+        // Hypnotic, Tranquil Feline S-Curve Tail State
         private var tailPhase: Float = 0
-        private var tailAmp: Float = 0.165
+        private var tailAmp: Float = 0.115
 
-        // Natural Eyelid Blink State Machine
-        private var nextBlinkCountdown: Float = 3.2
+        // Natural Relaxed Eyelid Blink State Machine
+        private var nextBlinkCountdown: Float = 5.2
         private var blinkProgress: Float = -1.0
         private var pendingDoubleBlink: Bool = false
 
@@ -483,8 +549,24 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             }
         }
 
+        static func resolvedDisplayFPS(for view: MTKView? = nil) -> Int {
+            let screenFPS = view?.window?.screen?.maximumFramesPerSecond
+                ?? NSScreen.main?.maximumFramesPerSecond
+                ?? 60
+            return max(60, min(screenFPS, 120))
+        }
+
+        private func ensureHighRefreshFPS(_ view: MTKView? = nil) {
+            guard let targetView = view ?? hostedView else { return }
+            let targetFPS = Self.resolvedDisplayFPS(for: targetView)
+            if targetView.preferredFramesPerSecond != targetFPS {
+                targetView.preferredFramesPerSecond = targetFPS
+            }
+        }
+
         func attach(to view: MTKView) {
             self.hostedView = view
+            ensureHighRefreshFPS(view)
         }
 
         func setAIChoreographyMode(_ mode: AIChoreographyMode) {
@@ -496,15 +578,15 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 self.microExpressionPose = nil
                 self.microExpressionRemaining = 0
                 self.targetHandLean = 0
-            } else if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
+            } else {
+                ensureHighRefreshFPS()
             }
         }
 
         func setHoloScreenMode(_ mode: HoloScreenMode) {
             self.holoMode = mode
-            if mode != .hidden, hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
+            if mode != .hidden {
+                ensureHighRefreshFPS()
             }
         }
 
@@ -512,66 +594,52 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             self.aiCustomLook = look
             self.aiCustomHeadTilt = headTilt
             self.aiTailMoodSpeed = tailMoodSpeed
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
         }
 
         func receiveHeadNod(intensity: Float) {
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
             // Gentle, soft nod velocity (never abrupt!)
             pressVelY = min(0.11, pressVelY + 0.085 * intensity)
         }
 
         func receiveCozySquintBlink(duration: Float) {
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
             cozySquintTotal = max(0.35, duration)
             cozySquintRemaining = cozySquintTotal
         }
 
         func receiveEarFlutter(_ side: EarFlutterSide) {
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
-            // Smooth spring velocity impulse instead of 0ms position snap!
+            ensureHighRefreshFPS()
+            // Elastic feline spring impulse that stacks smoothly on rapid clicks without hard-clipping flat!
             switch side {
             case .left:
-                earVelL = min(8.5, earVelL + 6.8)
+                earVelL = min(9.5, earVelL + 5.8)
             case .right:
-                earVelR = min(8.5, earVelR + 6.8)
+                earVelR = min(9.5, earVelR + 5.8)
             case .both:
-                earVelL = min(8.5, earVelL + 6.2)
-                earVelR = min(8.5, earVelR + 6.2)
+                earVelL = min(9.5, earVelL + 5.2)
+                earVelR = min(9.5, earVelR + 5.2)
             }
         }
 
         func setContextExpression(_ expression: FacialExpression) {
             if self.contextExpression != expression {
                 self.contextExpression = expression
-                if hostedView?.preferredFramesPerSecond != 60 {
-                    hostedView?.preferredFramesPerSecond = 60
-                }
+                ensureHighRefreshFPS()
             }
         }
 
         func receiveFlashExpression(_ expression: FacialExpression, duration: Float) {
             self.flashExpression = expression
             self.flashExpressionRemaining = max(0.45, duration)
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
         }
 
         func receiveSpeechStarted(duration: Float) {
             self.speechTalkTotal = min(max(0.85, duration * 0.62), 2.1)
             self.speechTalkRemaining = self.speechTalkTotal
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
         }
 
         func receiveMicroExpression(_ pose: SpriteName?, duration: Float) {
@@ -588,23 +656,19 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
         func setMusicGrooveActive(_ active: Bool) {
             isMusicGrooving = active
-            if active && hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
+            if active {
+                ensureHighRefreshFPS()
             }
         }
 
         func triggerHoloSuccessSweep(duration: Float) {
             holoSuccessRemaining = max(holoSuccessRemaining, max(0.8, duration))
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
         }
 
         func triggerHoloAlertGlitch(duration: Float) {
             holoGlitchRemaining = max(holoGlitchRemaining, max(1.0, duration))
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
         }
 
         func setDrinkFillLevel(_ level: Float) {
@@ -648,8 +712,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     receiveEarFlutter(.right)
                 }
             }
-            if !wispSlots.isEmpty && hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
+            if !wispSlots.isEmpty {
+                ensureHighRefreshFPS()
             }
         }
 
@@ -657,30 +721,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             activeSignatureMotion = kind
             signatureElapsed = 0
             signatureBeatStage = 0
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
         }
 
         func setDropHoverAnticipation(_ active: Bool) {
             isDropHovering = active
-            if active && hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
+            if active {
+                ensureHighRefreshFPS()
             }
         }
 
-        func receiveMusicBoxPitchSway(pitchHint: Float, isChordResolve: Bool) {
-            let clamped = simd_clamp(pitchHint, 0.0, 1.0)
-            // Pianist sway: lower left notes lean softly left, higher right notes lean softly right
-            musicBoxSwayPos = (clamped - 0.5) * 0.056
-            musicBoxSwayHold = isChordResolve ? 0.95 : 0.55
-            if isChordResolve {
-                receiveHeadNod(intensity: 0.65)
-                receiveEarFlutter(.both)
-            }
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+        func receivePetStroke(normalizedX: Float) {
+            petStrokeBiasX = simd_clamp((normalizedX - 0.50) * 2.2, -1.0, 1.0)
+            petStrokeHold = 1.4
+            ensureHighRefreshFPS()
         }
 
         /// Pure kinematic evaluator for every v1.3 signature choreography (C1-smooth in/out envelopes, zero snapping).
@@ -706,7 +760,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     s.lookOverride = SIMD2<Float>(0.56 * (1.0 - k) + 0.18 * k, -0.48 * (1.0 - k) + 0.26 * k)
                 } else {
                     let k = (u - 0.65) / 0.35
-                    s.headTiltOffset = -0.014 * env
+                    let sk = k * k * (3.0 - 2.0 * k)
+                    s.headTiltOffset = -0.028 * (1.0 - sk) * env
                     s.verticalOffset = 0.0028 * abs(sin(k * Float.pi * 2.0)) * env
                     s.lookOverride = SIMD2<Float>(0.18, 0.26)
                 }
@@ -722,18 +777,13 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 s.tailSpeedBoost = 0.65 * env
 
             case .holoGlitchStartle:
-                if u < 0.26 {
-                    let k = u / 0.26
-                    let tremor = sin(elapsed * 38.0) * 0.014 * exp(-elapsed * 5.2)
-                    s.headTiltOffset = -0.058 * sin(k * Float.pi * 0.5) + tremor
-                    s.verticalOffset = -0.0048 * sin(k * Float.pi)
-                } else {
-                    s.headTiltOffset = -0.036 * env
-                    s.verticalOffset = 0.0028 * env
-                }
-                s.lookOverride = SIMD2<Float>(0.16, 0.32)
-                s.tailAmpBoost = 0.070 * env
-                s.tailSpeedBoost = 0.90 * env
+                // Smooth C1 feline recoil + focused lean-in (removed harsh 38Hz tremor jitter!)
+                let recoil = sin(u * Float.pi)
+                s.headTiltOffset = (-0.044 * recoil - 0.016 * sin(u * Float.pi * 2.0) * env) * env
+                s.verticalOffset = (-0.0036 * sin(min(1.0, u * 2.5) * Float.pi) + 0.0022 * u) * env
+                s.lookOverride = SIMD2<Float>(0.16, 0.30)
+                s.tailAmpBoost = 0.055 * env
+                s.tailSpeedBoost = 0.72 * env
 
             case .holoVictoryCheer:
                 let hops = abs(sin(u * Float.pi * 2.0))
@@ -747,19 +797,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 if u < 0.34 {
                     let k = u / 0.34
                     let sk = k * k * (3.0 - 2.0 * k)
-                    s.headTiltOffset = 0.066 * sk
-                    s.verticalOffset = 0.0045 * sk
+                    s.headTiltOffset = 0.048 * sk
+                    s.verticalOffset = 0.0036 * sk
                     s.lookOverride = SIMD2<Float>(0.80, 0.44)
                 } else if u < 0.78 {
                     let k = (u - 0.34) / 0.44
-                    s.headTiltOffset = 0.048 + sin(k * Float.pi * 2.0) * 0.026
+                    s.headTiltOffset = 0.048 + sin(k * Float.pi * 2.0) * 0.024
                     s.verticalOffset = 0.0036 + sin(k * Float.pi * 2.0) * 0.0014
                     s.lookOverride = SIMD2<Float>(0.74, 0.38)
                 } else {
                     let k = (u - 0.78) / 0.22
-                    s.headTiltOffset = 0.048 * (1.0 - k)
-                    s.verticalOffset = -0.0034 * sin(k * Float.pi)
-                    s.lookOverride = SIMD2<Float>(0.74 * (1.0 - k), 0.38 * (1.0 - k))
+                    let sk = k * k * (3.0 - 2.0 * k)
+                    s.headTiltOffset = 0.048 * (1.0 - sk)
+                    s.verticalOffset = 0.0036 * (1.0 - sk) - 0.0028 * sin(k * Float.pi)
+                    s.lookOverride = SIMD2<Float>(0.74 * (1.0 - sk), 0.38 * (1.0 - sk))
                 }
                 s.tailAmpBoost = 0.040 * env
                 s.tailSpeedBoost = -0.22 * env
@@ -773,7 +824,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 } else {
                     let k = (u - 0.28) / 0.72
                     s.headTiltOffset = -0.054 * sin(k * Float.pi * 2.0) * env
-                    s.verticalOffset = -0.0014 * env
+                    s.verticalOffset = -0.0018 * sin(k * Float.pi) * env
                     s.lookOverride = SIMD2<Float>(0.14 + sin(k * Float.pi * 2.0) * 0.40, 0.26)
                 }
                 s.tailAmpBoost = 0.055 * env
@@ -807,9 +858,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     s.lookOverride = SIMD2<Float>(sin(k * Float.pi * 2.0) * 0.32, -0.58)
                 } else {
                     let k = (u - 0.74) / 0.26
-                    s.headTiltOffset = 0.036 * (1.0 - k)
+                    let sk = k * k * (3.0 - 2.0 * k)
+                    s.headTiltOffset = 0.026 * sin(k * Float.pi)
                     s.verticalOffset = -0.0020 * sin(k * Float.pi)
-                    s.lookOverride = SIMD2<Float>(0.10 * (1.0 - k), -0.35 * (1.0 - k))
+                    s.lookOverride = SIMD2<Float>(0.10 * (1.0 - sk), -0.35 * (1.0 - sk))
                 }
                 s.tailAmpBoost = 0.095 * env
                 s.tailSpeedBoost = 1.25 * env
@@ -843,41 +895,43 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             return s
         }
 
-        func receiveDirectKeyTap(hand: TapHand, intensity: Float = 1.0) {
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
+        func receiveDirectKeyTap(hand: TapHand, intensity: Float = 1.0, keySpotX: Float? = nil) {
+            ensureHighRefreshFPS()
+
+            // Never fire stray taps or keyboard bounce glow while Hakimi is pouting with her hand on her cheek!
+            if baseMoodPose == .pout || committedFace == .pout || pendingFace == .pout {
+                return
             }
 
             let clampedIntensity = simd_clamp(intensity, 0.65, 1.25)
             let targetPose: SpriteName = (hand == .left) ? .tapLeft : .tapRight
 
-            // Graceful 85ms soft paw lift only if re-tapping the same hand after it has settled
             if typingOverridePose == targetPose && typingHoldRemaining > 0.04 && typingHoldRemaining < 0.21 {
-                sameHandLiftRemaining = 0.082
+                sameHandLiftRemaining = 0.058
             } else {
                 sameHandLiftRemaining = 0
             }
             typingOverridePose = targetPose
 
-            // Smooth cushioned downward impulse — NO discontinuous position reset (`pressPosY *= ...`)!
             let headroom = max(0.15, 1.0 - pressPosY / 0.0085)
-            pressVelY = min(0.14, pressVelY + 0.105 * clampedIntensity * headroom)
+            pressVelY = min(0.14, pressVelY + 0.10 * clampedIntensity * headroom)
+            ahogeAngleVel = simd_clamp(ahogeAngleVel + (hand == .left ? -1.3 : 1.3) * clampedIntensity, -3.8, 3.8)
 
             if hand == .left {
-                strikeVelL = min(9.0, strikeVelL + 7.2 * clampedIntensity)
-                targetHandLean = -0.0075 * clampedIntensity
+                strikeVelL = min(9.5, strikeVelL + 6.5 * clampedIntensity)
+                targetHandLean = -0.011 * clampedIntensity
+                lastTapTimeL = elapsedTime
             } else {
-                strikeVelR = min(9.0, strikeVelR + 7.2 * clampedIntensity)
-                targetHandLean = 0.0075 * clampedIntensity
+                strikeVelR = min(9.5, strikeVelR + 6.5 * clampedIntensity)
+                targetHandLean = 0.011 * clampedIntensity
+                lastTapTimeR = elapsedTime
             }
-            typingHoldRemaining = 0.28
+            typingHoldRemaining = 0.26
             keyGlow = min(1.15, max(keyGlow, 0.85 * clampedIntensity))
         }
 
         func receiveDirectPokeBounce() {
-            if hostedView?.preferredFramesPerSecond != 60 {
-                hostedView?.preferredFramesPerSecond = 60
-            }
+            ensureHighRefreshFPS()
             pokeTiltVel = simd_clamp(pokeTiltVel + (Bool.random() ? 0.42 : -0.42), -0.55, 0.55)
             receiveEarFlutter(.both)
         }
@@ -904,23 +958,53 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             faceSwitchProgress < 1.0 || speechTalkRemaining > 0 || blinkProgress >= 0 || cozySquintRemaining > 0
         }
 
-        public func draw(in view: MTKView) {
-            let now = CACurrentMediaTime()
-            let dt = Float(min(max(now - lastFrameTimestamp, 1.0 / 240.0), 0.05))
-            lastFrameTimestamp = now
+        internal struct FrameRigResolution {
+            var breathLift: Float
+            var useDetachedLayerRig: Bool
+            var eyeScaleL: Float
+            var eyeScaleR: Float
+            var useSmilePlane: Float
+            var finalMouthScale: Float
+            var switchNodOffset: Float
+            var faceOverlayActive: Float
+            var isGenuineChord: Bool
+            var crispPawL: Float
+            var crispPawR: Float
+            var committedFace: FacialExpression
+            var pendingFace: FacialExpression?
+            var faceSwitchProgress: Float
+            var rigUpperLidL: Float
+            var rigUpperLidR: Float
+            var headAnglePos: Float
+            var displayedPose: SpriteName
+        }
+
+        internal func advanceRigStateMachine(dt: Float, view: MTKView? = nil) -> FrameRigResolution {
             let desiredFace = resolveTargetFacialExpression()
 
-            // Advance 3-Phase Blink-Articulation Bridge (`close -> swap while shut -> open & settle`)
+            // 1. Advance Seamless Zero-Crossfade 60-120 FPS Facial Expression Transitions (interruption-friendly on rapid clicks!)
             if desiredFace != committedFace {
                 if pendingFace == nil {
-                    transitionFromFace = committedFace
-                    pendingFace = desiredFace
-                    faceSwitchProgress = 0.0
-                    if view.preferredFramesPerSecond != 60 {
-                        view.preferredFramesPerSecond = 60
+                    if committedFace.morphsDirectly(to: desiredFace) {
+                        committedFace = desiredFace
+                        ensureHighRefreshFPS(view)
+                    } else {
+                        transitionFromFace = committedFace
+                        pendingFace = desiredFace
+                        faceSwitchProgress = 0.0
+                        faceSwitchDuration = 0.28
+                        ensureHighRefreshFPS(view)
                     }
-                } else if faceSwitchProgress < faceSwitchApex {
-                    pendingFace = desiredFace
+                } else if let curPendingFace = pendingFace {
+                    if faceSwitchProgress < faceSwitchApex {
+                        pendingFace = desiredFace
+                    } else if desiredFace != curPendingFace {
+                        // Rapid click arrived while eyes were re-opening -> smoothly mirror back into blink close with ZERO pause!
+                        transitionFromFace = committedFace
+                        pendingFace = desiredFace
+                        faceSwitchProgress = max(0.0, min(faceSwitchApex - 0.02, faceSwitchApex * 2.0 - faceSwitchProgress))
+                        faceSwitchDuration = 0.26
+                    }
                 }
             } else if let pending = pendingFace, pending == committedFace {
                 pendingFace = nil
@@ -930,62 +1014,90 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 let prevProg = faceSwitchProgress
                 faceSwitchProgress = min(1.0, faceSwitchProgress + dt / faceSwitchDuration)
                 if prevProg < faceSwitchApex && faceSwitchProgress >= faceSwitchApex, let target = pendingFace {
-                    // Swap cleanly at the exact closed-eyelid apex — ZERO double-expression overlap!
                     committedFace = target
+                    if target == .pout {
+                        releaseTapHandImmediately()
+                    }
+                    if !target.usesParametricOpenEyeRig {
+                        rigUpperLidL = 0
+                        rigUpperLidR = 0
+                        rigLowerLidL = 0
+                        rigLowerLidR = 0
+                    } else if !transitionFromFace.usesParametricOpenEyeRig {
+                        let tRig = target.rigParameters
+                        rigUpperLidL = tRig.upperLidDropL
+                        rigUpperLidR = tRig.upperLidDropR
+                        rigLowerLidL = tRig.lowerLidLiftL
+                        rigLowerLidR = tRig.lowerLidLiftR
+                    }
                 }
                 if faceSwitchProgress >= 1.0 {
                     pendingFace = nil
                 }
             }
 
-            let breathLift = stepLivingPhysics(dt: dt, activeFace: committedFace, view: view)
+            let holdParametricLidsDuringClose = (faceSwitchProgress < faceSwitchApex && committedFace.usesParametricOpenEyeRig)
+            let rigTargetFace = holdParametricLidsDuringClose ? committedFace : (pendingFace ?? committedFace)
+            let breathLift = stepLivingPhysics(
+                dt: dt,
+                activeFace: rigTargetFace,
+                view: view
+            )
 
-            // Resolve crisp single body pose (pout only switches once `committedFace` has swapped at blink apex!)
-            if sameHandLiftRemaining > 0 {
+            // 2. Resolve Crisp Zero-Crossfade Original Artist Body Sprite (`idle`, `tapLeft`, `tapRight`, or `pout`)
+            if committedFace == .pout || baseMoodPose == .pout {
+                typingOverridePose = nil
+                typingHoldRemaining = 0
+                sameHandLiftRemaining = 0
+                displayedPose = .pout
+            } else if sameHandLiftRemaining > 0 {
                 displayedPose = .idle
             } else if let typingPose = typingOverridePose {
                 displayedPose = typingPose
-            } else if committedFace == .pout {
-                displayedPose = .pout
             } else if microExpressionRemaining > 0, let micro = microExpressionPose {
                 displayedPose = micro
             } else {
                 displayedPose = baseMoodPose
             }
 
-            // Compute per-eye vertical openness (`1.0` = full open, `0.18` = closed at blink/wink/smile apex)
+            // Detached Pass 2 cat ears & ahoge stay 100% LIVE at 60-120 FPS on EVERY sprite (`idle`, `tapLeft`, `tapRight`, chord, AND `pout`!)
+            let useDetachedLayerRig = hasDetachedEarAssets
+
             var eyeScaleL: Float = 1.0
             var eyeScaleR: Float = 1.0
             var switchMouthScale: Float = 1.0
             var switchNodOffset: Float = 0.0
             let targetForPlane = pendingFace ?? committedFace
-            let useSmilePlane: Float = (committedFace.usesSmileLashPlane || transitionFromFace.usesSmileLashPlane || targetForPlane.usesSmileLashPlane) ? 1.0 : 0.0
+            let useSmilePlane: Float = (committedFace.usesSmileLashPlane
+                || transitionFromFace.usesSmileLashPlane
+                || targetForPlane.usesSmileLashPlane) ? 1.0 : 0.0
 
             if faceSwitchProgress < 1.0 {
                 let p = faceSwitchProgress
-                switchNodOffset = sin(Float.pi * p) * 0.0026
-                // True one-eyed wink when ONLY left eye changes (`neutral <-> playfulWink`)!
+                switchNodOffset = sin(Float.pi * p) * 0.0022
                 let isPureLeftWink = (!transitionFromFace.isRightEyeClosed && !targetForPlane.isRightEyeClosed)
                     && (transitionFromFace == .playfulWink || targetForPlane == .playfulWink)
+                let isClosedToClosedSwap = (transitionFromFace.isLeftEyeClosed && targetForPlane.isLeftEyeClosed
+                    && transitionFromFace.isRightEyeClosed && targetForPlane.isRightEyeClosed
+                    && transitionFromFace != targetForPlane)
 
                 if p < faceSwitchApex {
                     let u = smoothstep(0.0, 1.0, p / faceSwitchApex)
-                    eyeScaleL = committedFace.isLeftEyeClosed ? 1.0 : mixFloat(1.0, 0.18, u)
-                    eyeScaleR = committedFace.isRightEyeClosed ? 1.0 : (isPureLeftWink ? mixFloat(1.0, 0.86, u) : mixFloat(1.0, 0.18, u))
-                    switchMouthScale = mixFloat(1.0, 0.44, u)
+                    eyeScaleL = isClosedToClosedSwap ? mixFloat(1.0, 0.36, u) : (committedFace.isLeftEyeClosed ? 1.0 : mixFloat(1.0, 0.16, u))
+                    eyeScaleR = isClosedToClosedSwap ? mixFloat(1.0, 0.36, u) : (committedFace.isRightEyeClosed ? 1.0 : (isPureLeftWink ? mixFloat(1.0, 0.88, u) : mixFloat(1.0, 0.16, u)))
+                    switchMouthScale = mixFloat(1.0, 0.42, u)
                 } else {
                     let u = smoothstep(0.0, 1.0, (p - faceSwitchApex) / (1.0 - faceSwitchApex))
-                    let overshoot = 1.0 + sin(Float.pi * u) * 0.035
-                    eyeScaleL = committedFace.isLeftEyeClosed ? 1.0 : min(1.04, mixFloat(0.18, 1.0, u) * overshoot)
-                    eyeScaleR = committedFace.isRightEyeClosed ? 1.0 : (isPureLeftWink ? mixFloat(0.86, 1.0, u) : min(1.04, mixFloat(0.18, 1.0, u) * overshoot))
-                    switchMouthScale = min(1.06, mixFloat(0.44, 1.0, u) * overshoot)
+                    let overshoot = 1.0 + sin(Float.pi * u) * 0.022
+                    eyeScaleL = isClosedToClosedSwap ? mixFloat(0.36, 1.0, u) : (committedFace.isLeftEyeClosed ? 1.0 : min(1.02, mixFloat(0.16, 1.0, u) * overshoot))
+                    eyeScaleR = isClosedToClosedSwap ? mixFloat(0.36, 1.0, u) : (committedFace.isRightEyeClosed ? 1.0 : (isPureLeftWink ? mixFloat(0.88, 1.0, u) : min(1.02, mixFloat(0.16, 1.0, u) * overshoot)))
+                    switchMouthScale = min(1.04, mixFloat(0.42, 1.0, u) * overshoot)
                 }
             }
 
-            // Combine with natural periodic blinks on any currently open eye
             let naturalBlinkClose = computeBlinkWeight()
             if naturalBlinkClose > 0.005 && displayedPose != .pout {
-                let blinkScale = mixFloat(1.0, 0.18, naturalBlinkClose)
+                let blinkScale = mixFloat(1.0, 0.16, naturalBlinkClose)
                 if !committedFace.isLeftEyeClosed {
                     eyeScaleL = min(eyeScaleL, blinkScale)
                 }
@@ -994,7 +1106,6 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             }
 
-            // Living syllable lip articulation on the SINGLE active face when speaking a bubble!
             var finalMouthScale = switchMouthScale
             if speechTalkRemaining > 0 && displayedPose != .pout {
                 let norm = 1.0 - (speechTalkRemaining / max(0.5, speechTalkTotal))
@@ -1002,26 +1113,88 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 let wave = 0.65 + 0.48 * sin(elapsedTime * 13.0) * (0.65 + 0.35 * cos(elapsedTime * 5.5))
                 finalMouthScale *= mixFloat(1.0, simd_clamp(wave, 0.46, 1.12), env)
             } else if committedFace == .happySmile || committedFace == .starryAwe {
-                finalMouthScale *= (0.96 + 0.04 * sin(elapsedTime * 3.4))
+                finalMouthScale *= (0.97 + 0.03 * sin(elapsedTime * 2.8))
             }
 
-            let faceOverlayActive: Float = (displayedPose != .pout && committedFace != .neutral) ? 1.0 : 0.0
+            let isLiveBaseBody = (displayedPose != .pout)
+            let faceOverlayActive: Float = (isLiveBaseBody && committedFace != .neutral && committedFace.spriteName != .idle) ? 1.0 : 0.0
+            let isGenuineChord = isLiveBaseBody && sameHandLiftRemaining <= 0 && abs(lastTapTimeL - lastTapTimeR) <= 0.065 && typingHoldRemaining > 0.04
+            let crispPawL: Float = (isLiveBaseBody && sameHandLiftRemaining <= 0 && (displayedPose == .tapLeft || isGenuineChord)) ? 1.0 : 0.0
+            let crispPawR: Float = (isLiveBaseBody && sameHandLiftRemaining <= 0 && (displayedPose == .tapRight || isGenuineChord)) ? 1.0 : 0.0
+
+            return FrameRigResolution(
+                breathLift: breathLift,
+                useDetachedLayerRig: useDetachedLayerRig,
+                eyeScaleL: eyeScaleL,
+                eyeScaleR: eyeScaleR,
+                useSmilePlane: useSmilePlane,
+                finalMouthScale: finalMouthScale,
+                switchNodOffset: switchNodOffset,
+                faceOverlayActive: faceOverlayActive,
+                isGenuineChord: isGenuineChord,
+                crispPawL: crispPawL,
+                crispPawR: crispPawR,
+                committedFace: committedFace,
+                pendingFace: pendingFace,
+                faceSwitchProgress: faceSwitchProgress,
+                rigUpperLidL: rigUpperLidL,
+                rigUpperLidR: rigUpperLidR,
+                headAnglePos: headAnglePos,
+                displayedPose: displayedPose
+            )
+        }
+
+        public func draw(in view: MTKView) {
+            let now = CACurrentMediaTime()
+            let dt = Float(min(max(now - lastFrameTimestamp, 1.0 / 240.0), 0.05))
+            lastFrameTimestamp = now
+            let frame = advanceRigStateMachine(dt: dt, view: view)
+            let breathLift = frame.breathLift
+            let useDetachedLayerRig = frame.useDetachedLayerRig
+            let eyeScaleL = frame.eyeScaleL
+            let eyeScaleR = frame.eyeScaleR
+            let useSmilePlane = frame.useSmilePlane
+            let finalMouthScale = frame.finalMouthScale
+            let switchNodOffset = frame.switchNodOffset
+            let faceOverlayActive = frame.faceOverlayActive
 
             guard let commandQueue,
                   let tailPipeline,
                   let charPipeline,
                   let samplerState,
+                  let fallbackMainTex = textures[displayedPose] ?? textures[.idle],
+                  let tailTex = textures[.tail],
                   let drawable = view.currentDrawable,
                   let passDesc = view.currentRenderPassDescriptor,
-                  let mainTex = textures[displayedPose] ?? textures[.idle],
-                  let tailTex = textures[.tail],
                   let cmdBuf = commandQueue.makeCommandBuffer(),
                   let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc) else {
                 return
             }
-            let blinkTex = textures[.blink] ?? mainTex
-            let faceTex = textures[committedFace.spriteName] ?? mainTex
-            let happyTex = textures[.happy] ?? mainTex
+
+            let blinkTex = textures[.blink] ?? fallbackMainTex
+            let faceTex = textures[committedFace.spriteName] ?? fallbackMainTex
+            let happyTex = textures[.happy] ?? fallbackMainTex
+            let irisesTex = layerTextures[.irises] ?? fallbackMainTex
+            let scleraTex = layerTextures[.scleraPlate] ?? fallbackMainTex
+            let rigMasksTex = layerTextures[.rigMasks] ?? fallbackMainTex
+            let eyelidSkinTex = layerTextures[.eyelidSkin] ?? blinkTex
+            let upperLashTex = layerTextures[.upperLash] ?? fallbackMainTex
+            let tapLeftTex = (useDetachedLayerRig ? earStrippedTextures[.tapLeft] : nil) ?? textures[.tapLeft] ?? fallbackMainTex
+            let tapRightTex = (useDetachedLayerRig ? earStrippedTextures[.tapRight] : nil) ?? textures[.tapRight] ?? fallbackMainTex
+
+            // Authentic Original Artist Body Sprite (100% solid opaque, ear-stripped when Pass 2 detached ears are active!)
+            let mainTex: MTLTexture
+            if useDetachedLayerRig {
+                if displayedPose == .idle, let bodyNoEarsTex = layerTextures[.bodyNoEars] {
+                    mainTex = bodyNoEarsTex
+                } else if let stripped = earStrippedTextures[displayedPose] {
+                    mainTex = stripped
+                } else {
+                    mainTex = fallbackMainTex
+                }
+            } else {
+                mainTex = fallbackMainTex
+            }
 
             // PASS 1 (Back Layer): Constant-Length 18-Bone Skeletal Cat Tail Ribbon
             var tailVerts = buildSkeletalTailRibbon()
@@ -1031,17 +1204,85 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             encoder.setFragmentSamplerState(samplerState, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tailVerts.count)
 
-            // PASS 2 (Front Layer): Crisp Single-Pose + Blink-Bridge Single-Face Rig + 5-State 3D Hologram + Wisps + Circadian Mug
+            let totalBodyPressY = pressPosY + switchNodOffset + signatureVerticalOffsetPos - emotionHeadLiftPos
+            let netHeadVertOffset = simd_clamp(totalBodyPressY - breathLift, -0.024, 0.024)
+
+            // PASS 2 (Skull-Locked Detached Cat Ears & Top Ahoge BEHIND Head Crown — ALWAYS LIVE at 60-120 FPS, ZERO snaps!)
+            if useDetachedLayerRig,
+               let partPipeline = detachedPartPipeline,
+               let earLTex = layerTextures[.earLeft],
+               let earRTex = layerTextures[.earRight],
+               let ahogeTex = layerTextures[.ahoge] {
+                encoder.setRenderPipelineState(partPipeline)
+                encoder.setFragmentSamplerState(samplerState, index: 0)
+
+                let earYawTilt = headYawPos * 0.032
+                let earPerkL = -cursorProximityPos * 0.045
+                let earPerkR =  cursorProximityPos * 0.045
+                let smoothFlutterL = tanh(earPosL) * 0.20
+                let smoothFlutterR = tanh(earPosR) * 0.20
+
+                var earLU = DetachedPartUniforms(
+                    neckPivotX: 0.505, neckPivotY: 0.575,
+                    headTiltAngle: headAnglePos,
+                    bodyVertOffset: netHeadVertOffset,
+                    partPivotX: 0.320, partPivotY: 0.245,
+                    partAngle: simd_clamp(earBaseAngleL + earYawTilt + earPerkL - smoothFlutterL, -0.34, 0.36),
+                    parallaxX: headYawPos * 0.0045,
+                    parallaxY: headPitchPos * 0.0035 - ahogeWhipPosY * 0.28,
+                    nightAmbient: nightAmbientPos,
+                    partAlpha: 1.0
+                )
+                encoder.setFragmentTexture(earLTex, index: 0)
+                encoder.setFragmentBytes(&earLU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+                var earRU = DetachedPartUniforms(
+                    neckPivotX: 0.505, neckPivotY: 0.575,
+                    headTiltAngle: headAnglePos,
+                    bodyVertOffset: netHeadVertOffset,
+                    partPivotX: 0.665, partPivotY: 0.215,
+                    partAngle: simd_clamp(earBaseAngleR + earYawTilt + earPerkR + smoothFlutterR, -0.36, 0.34),
+                    parallaxX: headYawPos * 0.0045,
+                    parallaxY: headPitchPos * 0.0035 - ahogeWhipPosY * 0.28,
+                    nightAmbient: nightAmbientPos,
+                    partAlpha: 1.0
+                )
+                encoder.setFragmentTexture(earRTex, index: 0)
+                encoder.setFragmentBytes(&earRU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+                let ahogeDrift = sin(elapsedTime * 0.95) * 0.032
+                var ahogeU = DetachedPartUniforms(
+                    neckPivotX: 0.505, neckPivotY: 0.575,
+                    headTiltAngle: headAnglePos,
+                    bodyVertOffset: netHeadVertOffset,
+                    partPivotX: 0.495, partPivotY: 0.145,
+                    partAngle: simd_clamp(ahogeAnglePos + ahogeDrift - pendulumPos * 0.14, -0.30, 0.30),
+                    parallaxX: headYawPos * 0.0050,
+                    parallaxY: headPitchPos * 0.0040 - ahogeWhipPosY * 0.55,
+                    nightAmbient: nightAmbientPos,
+                    partAlpha: 1.0
+                )
+                encoder.setFragmentTexture(ahogeTex, index: 0)
+                encoder.setFragmentBytes(&ahogeU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+
+            // PASS 3 (Front Layer): Authentic Artist Body/Hands + 60-120 FPS Parametric Face Rig + 3D Holo + Wisps
             let w0 = wispSlots.count > 0 ? wispSlots[0] : nil
             let w1 = wispSlots.count > 1 ? wispSlots[1] : nil
             let w2 = wispSlots.count > 2 ? wispSlots[2] : nil
             let successNorm: Float = holoSuccessRemaining > 0 ? smoothstep(0.0, 0.25, min(1.0, holoSuccessRemaining)) : (holoMode == .emeraldSuccess ? 1.0 : 0.0)
             let glitchNorm: Float = holoGlitchRemaining > 0 ? smoothstep(0.0, 0.20, min(1.0, holoGlitchRemaining)) : (holoMode == .amberGlitch ? 1.0 : 0.0)
 
+            let isLiveBaseBody = (displayedPose != .pout)
+            let canUseParametricEyes: Float = (isLiveBaseBody && committedFace.usesParametricOpenEyeRig && layerTextures[.irises] != nil && layerTextures[.rigMasks] != nil) ? 1.0 : 0.0
+
             var uniforms = CharacterUniforms(
                 time: elapsedTime,
                 headTiltAngle: headAnglePos,
-                bodyPressY: pressPosY + switchNodOffset + signatureVerticalOffsetPos - emotionHeadLiftPos,
+                bodyPressY: totalBodyPressY,
                 shoulderBreathY: breathLift,
                 ahogeWhipY: ahogeWhipPosY,
                 lookX: lookPos.x,
@@ -1051,18 +1292,18 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 tapStrikeR: strikeR,
                 earTwitchL: earPosL,
                 earTwitchR: earPosR,
-                keyGlow: keyGlow,
+                keyGlow: (displayedPose == .pout) ? 0.0 : keyGlow,
                 holoOpen: holoOpenPos,
                 holoFileWeight: holoFileBlend,
                 holoAnalysisWeight: holoAnalysisBlend,
                 holoTerminalWeight: holoTerminalBlend,
                 holoSuccessFlash: successNorm,
                 holoGlitchAlert: glitchNorm,
-                faceOverlayActive: faceOverlayActive,
-                eyeScaleL: eyeScaleL,
-                eyeScaleR: eyeScaleR,
+                faceOverlayActive: isLiveBaseBody ? faceOverlayActive : 0.0,
+                eyeScaleL: !isLiveBaseBody ? 1.0 : eyeScaleL,
+                eyeScaleR: !isLiveBaseBody ? 1.0 : eyeScaleR,
                 useSmilePlane: useSmilePlane,
-                mouthScaleY: finalMouthScale,
+                mouthScaleY: !isLiveBaseBody ? 1.0 : finalMouthScale,
                 cheekWarmth: cheekWarmthPos,
                 isLeftClosedPlate: committedFace.isLeftEyeClosed ? 1.0 : 0.0,
                 isRightClosedPlate: committedFace.isRightEyeClosed ? 1.0 : 0.0,
@@ -1080,7 +1321,24 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 wisp2X: w2?.currentPos.x ?? 0,
                 wisp2Y: w2?.currentPos.y ?? 0,
                 wisp2Alpha: w2?.alpha ?? 0,
-                wisp2Kind: Float(w2?.kind.rawValue ?? 0)
+                wisp2Kind: Float(w2?.kind.rawValue ?? 0),
+                headYaw: headYawPos,
+                headPitch: headPitchPos,
+                chordActive: frame.isGenuineChord ? 1.0 : 0.0,
+                useParametricEyeRig: canUseParametricEyes,
+                upperLidDropL: rigUpperLidL,
+                upperLidDropR: rigUpperLidR,
+                lowerLidLiftL: rigLowerLidL,
+                lowerLidLiftR: rigLowerLidR,
+                lidSlantL: rigLidSlantL,
+                lidSlantR: rigLidSlantR,
+                browLiftL: rigBrowLiftL,
+                browLiftR: rigBrowLiftR,
+                browTiltL: rigBrowTiltL,
+                browTiltR: rigBrowTiltR,
+                pupilScale: rigPupilScale,
+                mouthSmirk: rigMouthSmirk,
+                useDetachedEars: useDetachedLayerRig ? 1.0 : 0.0
             )
 
             encoder.setRenderPipelineState(charPipeline)
@@ -1088,6 +1346,13 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             encoder.setFragmentTexture(blinkTex, index: 1)
             encoder.setFragmentTexture(faceTex, index: 2)
             encoder.setFragmentTexture(happyTex, index: 3)
+            encoder.setFragmentTexture(irisesTex, index: 4)
+            encoder.setFragmentTexture(scleraTex, index: 5)
+            encoder.setFragmentTexture(rigMasksTex, index: 6)
+            encoder.setFragmentTexture(eyelidSkinTex, index: 7)
+            encoder.setFragmentTexture(upperLashTex, index: 8)
+            encoder.setFragmentTexture(tapLeftTex, index: 9)
+            encoder.setFragmentTexture(tapRightTex, index: 10)
             encoder.setFragmentSamplerState(samplerState, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<CharacterUniforms>.stride, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
@@ -1144,7 +1409,11 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
         // MARK: - Living Breath, Multi-Spring Live2D Facial Rig & Critically-Damped Physics
 
-        private func stepLivingPhysics(dt: Float, activeFace: FacialExpression, view: MTKView) -> Float {
+        private func stepLivingPhysics(
+            dt: Float,
+            activeFace: FacialExpression,
+            view: MTKView?
+        ) -> Float {
             elapsedTime += dt
 
             if sameHandLiftRemaining > 0 {
@@ -1185,21 +1454,18 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             } else {
                 typingGroove = max(0.0, typingGroove - dt * 1.1)
-                if aiMode == .none && holoOpenPos < 0.005 && keyGlow < 0.02 && typingGroove < 0.01 && musicGrooveBlend < 0.01
-                    && wispSlots.isEmpty && activeSignatureMotion == nil && dropHoverBlend < 0.01
-                    && !isFacialRigAnimating() && view.preferredFramesPerSecond != 36 {
-                    view.preferredFramesPerSecond = 36
-                }
             }
 
-            // Smooth drop-hover anticipation blend & music-box pianist sway decay
+            // Always stay locked at native high refresh rate (60 FPS on 60Hz displays, 120 FPS on ProMotion) — NEVER throttle to 36 FPS!
+            fpsSyncCountdown -= dt
+            if fpsSyncCountdown <= 0 {
+                fpsSyncCountdown = 1.0
+                ensureHighRefreshFPS(view)
+            }
+
+            // Smooth drop-hover anticipation blend
             let targetDropHover: Float = isDropHovering ? 1.0 : 0.0
             dropHoverBlend += (targetDropHover - dropHoverBlend) * min(1.0, dt * 6.0)
-            if musicBoxSwayHold > 0 {
-                musicBoxSwayHold = max(0, musicBoxSwayHold - dt)
-            } else {
-                musicBoxSwayPos *= exp(-dt * 4.5)
-            }
 
             // Step Dedicated Signature Motion Choreography Timeline & One-Shot Beats
             var sigSample = SignatureMotionSample()
@@ -1227,7 +1493,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     if signatureBeatStage == 0 {
                         signatureBeatStage = 1
                         receiveEarFlutter(.both)
-                        receiveFlashExpression(.pout, duration: 1.65)
+                        // Use hands-on-keyboard `.halfLidded` focus glare instead of cheek-teleporting `.pout` during terminal alert!
+                        receiveFlashExpression(.halfLidded, duration: 1.65)
                     }
                 case .holoVictoryCheer:
                     if signatureBeatStage == 0 {
@@ -1413,76 +1680,108 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             }
 
-            // Track whether the user is actively moving the mouse
+            // Calm proximity-gated cursor awareness: stays serene while user works elsewhere; politely looks only when mouse lingers nearby!
             let currentMouse = NSEvent.mouseLocation
+            var targetProximity: Float = 0.0
+            var mouseDist: Float = 9999.0
+            if let win = hostedView?.window {
+                mouseDist = Float(hypot(currentMouse.x - win.frame.midX, currentMouse.y - win.frame.midY))
+                targetProximity = smoothstep(240.0, 85.0, mouseDist)
+            }
+            cursorProximityPos += (targetProximity - cursorProximityPos) * min(1.0, dt * 3.2)
+
             if hypot(currentMouse.x - prevMouseLocation.x, currentMouse.y - prevMouseLocation.y) > 2.5 {
-                let prevQuiet = timeSinceMouseMoved
                 prevMouseLocation = currentMouse
                 timeSinceMouseMoved = 0
-                if let win = hostedView?.window {
-                    let dist = hypot(currentMouse.x - win.frame.midX, currentMouse.y - win.frame.midY)
-                    if dist < 280 && idleSoulMood != .cursorFollow {
-                        idleSoulMood = .cursorFollow
-                        idleSoulCountdown = Float.random(in: 6.0...10.0)
-                    }
-                    // Spontaneous playful wink, warm smile, or bashful glance when cursor approaches after a quiet spell!
-                    if dist < 175 && prevQuiet > 10.0 && aiMode == .none && flashExpressionRemaining <= 0 && Float.random(in: 0...1) < 0.48 {
-                        let pick = Float.random(in: 0...1)
-                        idleMicroExpression = (pick < 0.42) ? .playfulWink : ((pick < 0.76) ? .happySmile : .shyBlush)
-                        idleMicroExpressionRemaining = Float.random(in: 1.9...2.7)
-                        receiveEarFlutter(Bool.random() ? .left : .right)
-                    }
+                if mouseDist < 230 && idleSoulMood != .cursorFollow {
+                    idleSoulMood = .cursorFollow
+                    idleSoulCountdown = Float.random(in: 20.0...32.0)
                 }
             } else {
                 timeSinceMouseMoved += dt
             }
 
-            // Step Autonomous Idle Soul when neither typing nor accompanying AI
+            // Serene Autonomous Idle Soul: mostly settled & still so she never competes for peripheral attention!
             if aiMode == .none && typingGroove < 0.05 {
                 idleSoulCountdown -= dt
                 if idleSoulCountdown <= 0 {
                     let roll = Float.random(in: 0...1)
-                    if roll < 0.44 {
+                    if roll < 0.72 {
                         idleSoulMood = .cursorFollow
-                        idleSoulCountdown = Float.random(in: 7.0...11.5)
-                    } else if roll < 0.68 {
+                        idleSoulCountdown = Float.random(in: 22.0...36.0)
+                    } else if roll < 0.88 {
                         idleSoulMood = .gazeAtWarmMug
-                        idleSoulCountdown = Float.random(in: 4.5...7.0)
-                        // Serene closed-eye peace or warm smile savoring the latte aroma!
-                        idleMicroExpression = (Float.random(in: 0...1) < 0.55) ? .happySmile : .cozyPeace
-                        idleMicroExpressionRemaining = Float.random(in: 2.2...3.1)
-                    } else if roll < 0.84 {
+                        idleSoulCountdown = Float.random(in: 6.5...9.5)
+                    } else if roll < 0.94 {
                         idleSoulMood = .softLeftDaydream
-                        idleSoulCountdown = Float.random(in: 5.0...8.0)
-                        if Float.random(in: 0...1) < 0.36 {
-                            idleMicroExpression = Bool.random() ? .cozyPeace : .curiousFocus
-                            idleMicroExpressionRemaining = Float.random(in: 2.0...2.8)
-                        }
+                        idleSoulCountdown = Float.random(in: 6.0...9.0)
                     } else {
                         idleSoulMood = .softRightDaydream
-                        idleSoulCountdown = Float.random(in: 5.0...8.0)
-                        if Float.random(in: 0...1) < 0.34 {
-                            idleMicroExpression = Bool.random() ? .playfulWink : .happySmile
-                            idleMicroExpressionRemaining = Float.random(in: 1.8...2.5)
-                        }
+                        idleSoulCountdown = Float.random(in: 6.0...9.0)
                     }
                 }
             }
 
-            // 1. Living Breathing Cycle (~4.6s period, gentle asymmetric inhale/exhale + optional 102 BPM music groove bob)
-            let rawBreath = 0.5 - 0.5 * cos(elapsedTime * 1.36)
+            // 1. Calm Serene Breathing Cycle (~5.6s period — noticeably gentle & soothing, never distracting!)
+            let breathSpeed: Float = (activeFace == .cozyPeace) ? 0.78 : 1.12
+            let rawBreath = 0.5 - 0.5 * cos(elapsedTime * breathSpeed)
             let breathWave = pow(rawBreath, 1.15)
             let musicDownbeat = (0.5 - 0.5 * cos(elapsedTime * 5.34)) * 0.0018 * musicGrooveBlend
-            let shoulderBreathLift: Float = breathWave * 0.0028 + musicDownbeat
+            let shoulderBreathLift: Float = breathWave * 0.0020 + musicDownbeat
 
-            // Smooth thermal blush & emotional head lift
+            // Smooth thermal blush, emotional head lift & continuous 14-parameter Live2D facial/ear rig springs!
             let targetBlush = activeFace.targetCheekWarmth
             let blushRate: Float = (targetBlush > cheekWarmthPos) ? 3.6 : 1.5
             cheekWarmthPos += (targetBlush - cheekWarmthPos) * min(1.0, dt * blushRate)
             emotionHeadLiftPos += (activeFace.emotionHeadLift - emotionHeadLiftPos) * min(1.0, dt * 6.5)
             let emotionTiltBias = activeFace.emotionHeadTiltBias
 
-            // 2. Smooth Over-Damped Gaze Target (`ω = 3.2`, critically damped -> silky slow eye motion!)
+            // Step continuous parametric facial micro-expression targets (`halfLidded`, `smugTease`, `drowsyFight`, etc.)
+            let targetRig = activeFace.rigParameters
+            let rigRate = min(1.0, dt * 5.4)
+            var drowsyLidWaveL: Float = 0
+            var drowsyLidWaveR: Float = 0
+            var drowsyHeadDip: Float = 0
+            if activeFace == .drowsyFight {
+                let cycle = fmod(elapsedTime * 0.24, 1.0)
+                let droop = (cycle < 0.78) ? pow(cycle / 0.78, 1.35) : (1.0 - (cycle - 0.78) / 0.22)
+                drowsyLidWaveL = droop * 0.28
+                drowsyLidWaveR = droop * 0.24
+                drowsyHeadDip = droop * 0.0036
+            }
+            rigUpperLidL += (simd_clamp(targetRig.upperLidDropL + drowsyLidWaveL, 0.0, 0.98) - rigUpperLidL) * rigRate
+            rigUpperLidR += (simd_clamp(targetRig.upperLidDropR + drowsyLidWaveR, 0.0, 0.98) - rigUpperLidR) * rigRate
+            rigLowerLidL += (targetRig.lowerLidLiftL - rigLowerLidL) * rigRate
+            rigLowerLidR += (targetRig.lowerLidLiftR - rigLowerLidR) * rigRate
+            rigLidSlantL += (targetRig.lidSlantL - rigLidSlantL) * rigRate
+            rigLidSlantR += (targetRig.lidSlantR - rigLidSlantR) * rigRate
+            rigBrowLiftL += (targetRig.browLiftL - rigBrowLiftL) * rigRate
+            rigBrowLiftR += (targetRig.browLiftR - rigBrowLiftR) * rigRate
+            rigBrowTiltL += (targetRig.browTiltL - rigBrowTiltL) * rigRate
+            rigBrowTiltR += (targetRig.browTiltR - rigBrowTiltR) * rigRate
+            let nightPupilBoost: Float = nightAmbientPos * 0.03
+            rigPupilScale += (simd_clamp(targetRig.pupilScale + nightPupilBoost, 0.92, 1.12) - rigPupilScale) * min(1.0, dt * 4.0)
+            rigMouthSmirk += (targetRig.mouthSmirk - rigMouthSmirk) * rigRate
+            earBaseAngleL += (targetRig.earAngleBiasL - earBaseAngleL) * min(1.0, dt * 5.0)
+            earBaseAngleR += (targetRig.earAngleBiasR - earBaseAngleR) * min(1.0, dt * 5.0)
+
+            // Smooth restrained 2.5D head yaw & pitch coupled gently to gaze (NEVER warping or over-turning!)
+            if petStrokeHold > 0 {
+                petStrokeHold = max(0, petStrokeHold - dt)
+            } else {
+                petStrokeBiasX *= exp(-dt * 3.0)
+            }
+            let desiredYaw = simd_clamp(lookPos.x * 0.75 + headAnglePos * 3.2 + petStrokeBiasX * 0.30, -1.0, 1.0)
+            let desiredPitch = simd_clamp(lookPos.y * 0.65 + (pressPosY + drowsyHeadDip) * 32.0, -1.0, 1.0)
+            headYawPos += (desiredYaw - headYawPos) * min(1.0, dt * 4.5)
+            headPitchPos += (desiredPitch - headPitchPos) * min(1.0, dt * 4.5)
+
+            // Detached top ahoge calm inertial spring
+            let ahogeRotAccel = -ahogeAnglePos * 30.0 - ahogeAngleVel * 7.8 - headAngleVel * 3.6
+            ahogeAngleVel += ahogeRotAccel * dt
+            ahogeAnglePos = simd_clamp(ahogeAnglePos + ahogeAngleVel * dt, -0.26, 0.26)
+
+            // 2. Smooth Over-Damped Gaze Target (serene poise when cursor is away; polite gentle glance when nearby!)
             var targetLook = SIMD2<Float>(0, 0)
             if let sigLook = sigSample.lookOverride {
                 targetLook = SIMD2<Float>(
@@ -1490,7 +1789,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     simd_clamp(sigLook.y, -1.0, 1.0)
                 )
             } else if dropHoverBlend > 0.25 {
-                targetLook = SIMD2<Float>(0.18 + sin(elapsedTime * 3.0) * 0.12, 0.24)
+                targetLook = SIMD2<Float>(0.18 + sin(elapsedTime * 3.0) * 0.10, 0.22)
             } else if let explicitLook = aiCustomLook, aiMode != .none {
                 targetLook = SIMD2<Float>(
                     simd_clamp(explicitLook.x, -1.0, 1.0),
@@ -1500,158 +1799,164 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 switch aiMode {
                 case .pondering:
                     targetLook = SIMD2<Float>(
-                        0.16 + sin(elapsedTime * 0.55) * 0.36,
-                        0.32 + cos(elapsedTime * 0.45) * 0.10
+                        0.12 + sin(elapsedTime * 0.45) * 0.28,
+                        0.26 + cos(elapsedTime * 0.35) * 0.08
                     )
                 case .codingSprint:
                     targetLook = SIMD2<Float>(
-                        0.12 + sin(elapsedTime * 1.6) * 0.24,
-                        0.50
+                        0.10 + sin(elapsedTime * 1.2) * 0.20,
+                        0.42
                     )
                 case .scanning:
-                    // Unhurried 2.4-second horizontal reading sweep aligned with the 3D angled screen (`cx = 0.568`)!
-                    let cycle = fmod(elapsedTime * 0.42, 1.0)
+                    let cycle = fmod(elapsedTime * 0.38, 1.0)
                     let sweepX: Float = (cycle < 0.80)
-                        ? (-0.34 + (cycle / 0.80) * 1.00)
-                        : (0.66 - ((cycle - 0.80) / 0.20) * 1.00)
-                    let lineStepY: Float = 0.32 + Float(Int(elapsedTime * 0.42) % 2) * 0.10
+                        ? (-0.30 + (cycle / 0.80) * 0.90)
+                        : (0.60 - ((cycle - 0.80) / 0.20) * 0.90)
+                    let lineStepY: Float = 0.28 + Float(Int(elapsedTime * 0.38) % 2) * 0.08
                     targetLook = SIMD2<Float>(sweepX, lineStepY)
                 case .none:
                     if activeFace == .shyBlush {
-                        // Bashful averted sideways-downward glance when shy!
-                        targetLook = SIMD2<Float>(-0.38 + sin(elapsedTime * 0.9) * 0.14, 0.24)
+                        targetLook = SIMD2<Float>(-0.42, 0.24)
+                    } else if activeFace == .halfLidded {
+                        targetLook = SIMD2<Float>(-0.56, 0.06)
+                    } else if activeFace == .smugTease {
+                        targetLook = SIMD2<Float>(0.28, -0.10)
+                    } else if activeFace == .drowsyFight {
+                        targetLook = SIMD2<Float>(0.0, 0.42 + drowsyLidWaveL * 0.70)
                     } else {
                         switch idleSoulMood {
                         case .cursorFollow:
-                            if let win = hostedView?.window {
+                            if let win = hostedView?.window, cursorProximityPos > 0.02 {
                                 let center = NSPoint(x: win.frame.midX, y: win.frame.midY + 18)
-                                let dx = Float(currentMouse.x - center.x) / 480.0
-                                let dy = Float(center.y - currentMouse.y) / 380.0
-                                let atten: Float = timeSinceMouseMoved > 8.0 ? 0.35 : 0.85
+                                let dx = Float(currentMouse.x - center.x) / 240.0
+                                let dy = Float(center.y - currentMouse.y) / 210.0
+                                let quietFade: Float = timeSinceMouseMoved > 6.0 ? 0.30 : 0.88
+                                let atten = cursorProximityPos * quietFade
                                 targetLook = SIMD2<Float>(simd_clamp(dx, -1.0, 1.0), simd_clamp(dy, -1.0, 1.0)) * atten
+                            } else {
+                                targetLook = SIMD2<Float>(0.0, 0.04)
                             }
                         case .gazeAtWarmMug:
-                            targetLook = SIMD2<Float>(0.72, 0.38)
+                            targetLook = SIMD2<Float>(0.68, 0.38)
                         case .softLeftDaydream:
-                            targetLook = SIMD2<Float>(-0.52, -0.22)
+                            targetLook = SIMD2<Float>(-0.46, -0.16)
                         case .softRightDaydream:
-                            targetLook = SIMD2<Float>(0.48, -0.18)
+                            targetLook = SIMD2<Float>(0.44, -0.14)
                         }
                     }
                 }
             }
-            let lookAccel = (targetLook - lookPos) * 10.5 - lookVel * 6.6
+            let lookAccel = (targetLook - lookPos) * 9.5 - lookVel * 6.4
             lookVel += lookAccel * dt
             lookPos += lookVel * dt
 
             // 3. Soft Poke Head-Tilt Spring (gentle slow perk)
             let pokeAccel = -pokeTiltPos * 24.0 - pokeTiltVel * 9.2
             pokeTiltVel += pokeAccel * dt
-            pokeTiltPos = simd_clamp(pokeTiltPos + pokeTiltVel * dt, -0.055, 0.055)
+            pokeTiltPos = simd_clamp(pokeTiltPos + pokeTiltVel * dt, -0.048, 0.048)
 
-            // 4. Unified Critically-Damped Head Tilt Spring (`ω = 4.2, ζ ≈ 0.98` -> zero overshoot, zero twitch!)
+            // 4. Unified Critically-Damped Head Tilt Spring (calm settled poise, silky transitions, ZERO jitter!)
             let baseDesiredTilt: Float
             if let explicitTilt = aiCustomHeadTilt, aiMode != .none {
-                baseDesiredTilt = simd_clamp(explicitTilt, -0.075, 0.075) + sin(elapsedTime * 0.65) * 0.006
+                baseDesiredTilt = simd_clamp(explicitTilt, -0.060, 0.060) + sin(elapsedTime * 0.55) * 0.004
             } else {
                 switch aiMode {
                 case .pondering:
-                    baseDesiredTilt = sin(elapsedTime * 0.68) * 0.036
+                    baseDesiredTilt = sin(elapsedTime * 0.55) * 0.026
                 case .codingSprint:
-                    baseDesiredTilt = sin(elapsedTime * 1.45) * 0.014
+                    baseDesiredTilt = sin(elapsedTime * 1.15) * 0.010
                 case .scanning:
-                    baseDesiredTilt = sin(elapsedTime * 0.85) * 0.020
+                    baseDesiredTilt = sin(elapsedTime * 0.72) * 0.015
                 case .none:
                     let soulBias: Float
                     switch idleSoulMood {
                     case .cursorFollow: soulBias = 0.0
-                    case .gazeAtWarmMug: soulBias = 0.032
-                    case .softLeftDaydream: soulBias = -0.036
-                    case .softRightDaydream: soulBias = 0.034
+                    case .gazeAtWarmMug: soulBias = 0.026
+                    case .softLeftDaydream: soulBias = -0.026
+                    case .softRightDaydream: soulBias = 0.024
                     }
-                    let musicHeadSway = sin(elapsedTime * 2.67) * 0.028 * musicGrooveBlend
-                    baseDesiredTilt = soulBias + sin(elapsedTime * 0.62) * 0.013 * (1.0 - musicGrooveBlend * 0.6) + musicHeadSway
+                    let musicHeadSway = sin(elapsedTime * 2.67) * 0.024 * musicGrooveBlend
+                    baseDesiredTilt = soulBias + sin(elapsedTime * 0.42) * 0.005 * (1.0 - musicGrooveBlend * 0.6) + musicHeadSway
                 }
             }
-            let breathTilt = (breathWave - 0.5) * 0.006
-            let dropHoverTilt = (-0.032 + sin(elapsedTime * 3.8) * 0.012) * dropHoverBlend
-            let desiredTotalTilt = baseDesiredTilt + emotionTiltBias + breathTilt + lookPos.x * 0.028 + pokeTiltPos + targetHandLean + musicBoxSwayPos + dropHoverTilt + sigSample.headTiltOffset
-            let tiltAccel = (desiredTotalTilt - headAnglePos) * 18.0 - headAngleVel * 8.4
+            let breathTilt = (breathWave - 0.5) * 0.003
+            let dropHoverTilt = (-0.028 + sin(elapsedTime * 3.2) * 0.009) * dropHoverBlend
+            let desiredTotalTilt = baseDesiredTilt + emotionTiltBias + breathTilt + lookPos.x * 0.022 + pokeTiltPos + targetHandLean + dropHoverTilt + sigSample.headTiltOffset
+            let tiltAccel = (desiredTotalTilt - headAnglePos) * 16.0 - headAngleVel * 8.2
             headAngleVel += tiltAccel * dt
             headAnglePos += headAngleVel * dt
 
-            // 5. Cushioned Key-Press Vertical Dip Spring (`ω = 11.0, ζ ≈ 0.95` -> soft tactile weight, zero jitter!)
+            // 5. Cushioned Key-Press Vertical Dip Spring
             let pressAccel = -pressPosY * 120.0 - pressVelY * 21.0
             pressVelY += pressAccel * dt
             pressPosY = simd_clamp(pressPosY + pressVelY * dt, -0.003, 0.010)
 
-            // Gentle secondary follow-through on ahoge & ear tips driven by smooth `pressVelY` (no finite-diff spikes!)
-            let whipAccel = -ahogeWhipPosY * 72.0 - ahogeWhipVelY * 14.5 - pressVelY * 0.65
+            let whipAccel = -ahogeWhipPosY * 72.0 - ahogeWhipVelY * 14.5 - pressVelY * 0.55
             ahogeWhipVelY += whipAccel * dt
-            ahogeWhipPosY = simd_clamp(ahogeWhipPosY + ahogeWhipVelY * dt, -0.010, 0.010)
+            ahogeWhipPosY = simd_clamp(ahogeWhipPosY + ahogeWhipVelY * dt, -0.008, 0.008)
 
-            // 6. Silk Hair & Ahoge Horizontal Pendulum driven by smooth `headAngleVel`
-            let breeze = sin(elapsedTime * 1.05) * 0.18
-            let pendAccel = -pendulumPos * 18.0 - pendulumVel * 7.2 - headAngleVel * 8.5 + breeze * 3.0
+            // 6. Calm Silk Hair Pendulum driven by smooth `headAngleVel`
+            let breeze = sin(elapsedTime * 0.72) * 0.08
+            let pendAccel = -pendulumPos * 16.0 - pendulumVel * 7.6 - headAngleVel * 7.0 + breeze * 2.0
             pendulumVel += pendAccel * dt
-            pendulumPos = simd_clamp(pendulumPos + pendulumVel * dt, -0.85, 0.85)
+            pendulumPos = simd_clamp(pendulumPos + pendulumVel * dt, -0.65, 0.65)
 
-            // 7. Smooth Spring-Driven Wrist Cushion & Cat-Ear Perks (smooth attack & decay!)
+            // 7. Smooth Decay Springs for Keystroke Accent & Elastic Lively Cat Ears
             let sAccelL = -strikeL * 95.0 - strikeVelL * 19.0
             strikeVelL += sAccelL * dt
-            strikeL = simd_clamp(strikeL + strikeVelL * dt, 0.0, 1.1)
+            strikeL = simd_clamp(strikeL + strikeVelL * dt, 0.0, 1.0)
 
             let sAccelR = -strikeR * 95.0 - strikeVelR * 19.0
             strikeVelR += sAccelR * dt
-            strikeR = simd_clamp(strikeR + strikeVelR * dt, 0.0, 1.1)
+            strikeR = simd_clamp(strikeR + strikeVelR * dt, 0.0, 1.0)
 
-            let eAccelL = -earPosL * 68.0 - earVelL * 14.0
+            // Elastic lively cat-ear springs (`ζ ≈ 0.68`, soft tanh saturation in Pass 2 so rapid clicks bounce smoothly without clipping flat!)
+            let eAccelL = -earPosL * 72.0 - earVelL * 11.5
             earVelL += eAccelL * dt
-            earPosL = simd_clamp(earPosL + earVelL * dt, -0.15, 1.0)
+            earPosL = simd_clamp(earPosL + earVelL * dt, -0.35, 1.80)
 
-            let eAccelR = -earPosR * 68.0 - earVelR * 14.0
+            let eAccelR = -earPosR * 72.0 - earVelR * 11.5
             earVelR += eAccelR * dt
-            earPosR = simd_clamp(earPosR + earVelR * dt, -0.15, 1.0)
+            earPosR = simd_clamp(earPosR + earVelR * dt, -0.35, 1.80)
 
             nextEarTwitchCountdown -= dt
             if nextEarTwitchCountdown <= 0 {
-                nextEarTwitchCountdown = Float.random(in: 6.5...13.0)
+                nextEarTwitchCountdown = Float.random(in: 18.0...32.0)
                 receiveEarFlutter(Bool.random() ? .left : .right)
             }
 
             keyGlow *= exp(-dt * 7.5)
 
-            // 8. Hypnotic, Unhurried Cat-Tail S-Wave (`1.18 rad/s` calm idle -> expressive celebration / music / anticipation!)
-            let aiTailBoost: Float = (aiMode == .codingSprint) ? 0.055 : (aiMode != .none ? 0.035 : 0.0)
-            let extraAmpBoost = max(max(musicGrooveBlend * 0.050, dropHoverBlend * 0.065), sigSample.tailAmpBoost)
-            let targetTailAmp: Float = min(0.27, 0.155 + max(max(typingGroove * 0.065, aiTailBoost), extraAmpBoost))
-            tailAmp += (targetTailAmp - tailAmp) * min(1.0, dt * 2.8)
+            // 8. Tranquil, Low-Distraction Cat-Tail S-Wave (`0.82 rad/s`, gentle `0.115` idle amp -> expressive only when active!)
+            let aiTailBoost: Float = (aiMode == .codingSprint) ? 0.048 : (aiMode != .none ? 0.026 : 0.0)
+            let extraAmpBoost = max(max(musicGrooveBlend * 0.045, dropHoverBlend * 0.055), sigSample.tailAmpBoost)
+            let calmScale: Float = (activeFace == .cozyPeace) ? 0.55 : 1.0
+            let targetTailAmp: Float = min(0.24, (0.115 + max(max(typingGroove * 0.060, aiTailBoost), extraAmpBoost)) * calmScale)
+            tailAmp += (targetTailAmp - tailAmp) * min(1.0, dt * 2.2)
 
-            let aiSpeedBoost: Float = ((aiMode == .codingSprint) ? 0.82 : (aiMode != .none ? 0.45 : 0.0)) * aiTailMoodSpeed
-            let extraSpeedBoost = max(musicGrooveBlend * 0.54, dropHoverBlend * 0.95)
-            let tailSpeed: Float = max(0.75, 1.18 + max(max(typingGroove * 0.92, aiSpeedBoost), extraSpeedBoost) + sigSample.tailSpeedBoost)
+            let aiSpeedBoost: Float = ((aiMode == .codingSprint) ? 0.72 : (aiMode != .none ? 0.36 : 0.0)) * aiTailMoodSpeed
+            let extraSpeedBoost = max(musicGrooveBlend * 0.48, dropHoverBlend * 0.80)
+            let tailSpeed: Float = max(0.55, (0.82 + max(max(typingGroove * 0.82, aiSpeedBoost), extraSpeedBoost) + sigSample.tailSpeedBoost) * calmScale)
             tailPhase += dt * tailSpeed
 
-            // 9. Relaxed Natural Blink (~0.24s soft eyelid closure)
+            // 9. Relaxed Natural Blink (~0.25s soft eyelid closure, every 4.5-8.5s)
             if blinkProgress >= 0 {
-                blinkProgress += dt / 0.24
+                blinkProgress += dt / 0.25
                 if blinkProgress >= 1.0 {
                     blinkProgress = -1.0
                     if pendingDoubleBlink {
                         pendingDoubleBlink = false
-                        nextBlinkCountdown = 0.15
+                        nextBlinkCountdown = 0.16
                     } else {
-                        nextBlinkCountdown = Float.random(in: 3.4...6.8)
+                        nextBlinkCountdown = Float.random(in: 4.5...8.5)
                     }
                 }
             } else {
                 nextBlinkCountdown -= dt
                 if nextBlinkCountdown <= 0 {
                     blinkProgress = 0.0
-                    pendingDoubleBlink = Float.random(in: 0...1) < 0.22
-                    if view.preferredFramesPerSecond != 60 {
-                        view.preferredFramesPerSecond = 60
-                    }
+                    pendingDoubleBlink = Float.random(in: 0...1) < 0.18
+                    ensureHighRefreshFPS(view)
                 }
             }
 
@@ -1703,6 +2008,348 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     textures[name] = tex
                 }
             }
+            for layer in Live2DLayerAsset.allCases {
+                if let img = SpriteCatalog.image(for: layer) {
+                    let tex = (layer == .rigMasks)
+                        ? makeRawMaskTexture(from: img, device: device)
+                        : makePremultipliedTexture(from: img, device: device)
+                    if let tex {
+                        layerTextures[layer] = tex
+                    }
+                }
+            }
+            // Strip baked top ears & ahoge (`y < 200`) from `tapLeft`, `tapRight`, and `pout` in memory using `bodyNoEars`'s exact alpha silhouette
+            // so Pass 2's 60-120 FPS detached live ears & ahoge stay 100% seamless across typing AND pout!
+            if let bodyNoEarsImg = SpriteCatalog.image(for: .bodyNoEars),
+               let earMaskBytes = extractPremultipliedRGBA(from: bodyNoEarsImg) {
+                for name in [SpriteName.tapLeft, .tapRight, .pout] {
+                    if let img = SpriteCatalog.image(for: name),
+                       let strippedTex = makeEarStrippedTexture(from: img, earMaskBytes: earMaskBytes, device: device) {
+                        earStrippedTextures[name] = strippedTex
+                    }
+                }
+            }
+        }
+
+        private func extractPremultipliedRGBA(from nsImage: NSImage) -> (width: Int, height: Int, bytes: [UInt8])? {
+            guard let cg = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+            let w = cg.width, h = cg.height
+            var raw = [UInt8](repeating: 0, count: w * h * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: &raw, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return (w, h, raw)
+        }
+
+        private func makeEarStrippedTexture(
+            from nsImage: NSImage,
+            earMaskBytes: (width: Int, height: Int, bytes: [UInt8]),
+            device: MTLDevice
+        ) -> MTLTexture? {
+            guard var extracted = extractPremultipliedRGBA(from: nsImage),
+                  extracted.width == earMaskBytes.width,
+                  extracted.height == earMaskBytes.height else {
+                return makePremultipliedTexture(from: nsImage, device: device)
+            }
+            let w = extracted.width
+            let h = extracted.height
+            let stripLimitY = min(h, (200 * h) / 640)
+            for y in 0..<stripLimitY {
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    let maskA = Int(earMaskBytes.bytes[i + 3])
+                    if maskA < 255 {
+                        extracted.bytes[i]     = UInt8((Int(extracted.bytes[i])     * maskA) / 255)
+                        extracted.bytes[i + 1] = UInt8((Int(extracted.bytes[i + 1]) * maskA) / 255)
+                        extracted.bytes[i + 2] = UInt8((Int(extracted.bytes[i + 2]) * maskA) / 255)
+                        extracted.bytes[i + 3] = UInt8((Int(extracted.bytes[i + 3]) * maskA) / 255)
+                    }
+                }
+            }
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+            desc.usage = [.shaderRead]
+            guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: extracted.bytes, bytesPerRow: w * 4)
+            return tex
+        }
+
+        private func makeRawMaskTexture(from nsImage: NSImage, device: MTLDevice) -> MTLTexture? {
+            guard let cg = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+            let w = cg.width
+            let h = cg.height
+            var raw = [UInt8](repeating: 255, count: w * h * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: &raw,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: w,
+                height: h,
+                mipmapped: false
+            )
+            desc.usage = [.shaderRead]
+            guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, w, h),
+                mipmapLevel: 0,
+                withBytes: raw,
+                bytesPerRow: w * 4
+            )
+            return tex
+        }
+
+        /// Offscreen GPU proof renderer executing the exact production 3-pass Metal pipeline for visual & automated verification.
+        internal func renderOffscreenProofCGImage(
+            size: Int = 360,
+            expression: FacialExpression = .neutral,
+            bodyPose: SpriteName = .idle,
+            chordActive: Bool = false,
+            look: SIMD2<Float> = .zero,
+            headYaw: Float = 0.0,
+            headPitch: Float = 0.0,
+            headTilt: Float = 0.0,
+            time: Float = 1.2,
+            earTiltL: Float? = nil,
+            earTiltR: Float? = nil,
+            overrideEyeScaleL: Float? = nil,
+            overrideEyeScaleR: Float? = nil,
+            bgColor: MTLClearColor = MTLClearColorMake(0.08, 0.09, 0.14, 1.0)
+        ) -> CGImage? {
+            guard let device,
+                  let commandQueue,
+                  let tailPipeline,
+                  let charPipeline,
+                  let samplerState,
+                  let fallbackMainTex = textures[.idle],
+                  let tailTex = textures[.tail] else {
+                return nil
+            }
+
+            let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: size,
+                height: size,
+                mipmapped: false
+            )
+            texDesc.usage = [.renderTarget, .shaderRead]
+            texDesc.storageMode = .managed
+            guard let targetTex = device.makeTexture(descriptor: texDesc) else { return nil }
+
+            let passDesc = MTLRenderPassDescriptor()
+            passDesc.colorAttachments[0].texture = targetTex
+            passDesc.colorAttachments[0].loadAction = .clear
+            passDesc.colorAttachments[0].storeAction = .store
+            passDesc.colorAttachments[0].clearColor = bgColor
+
+            guard let cmdBuf = commandQueue.makeCommandBuffer(),
+                  let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc) else {
+                return nil
+            }
+
+            let effPose: SpriteName = (expression == .pout) ? .pout : bodyPose
+            let useDetached = hasDetachedEarAssets
+
+            let blinkTex = textures[.blink] ?? fallbackMainTex
+            let faceTex = textures[expression.spriteName] ?? fallbackMainTex
+            let happyTex = textures[.happy] ?? fallbackMainTex
+            let irisesTex = layerTextures[.irises] ?? fallbackMainTex
+            let scleraTex = layerTextures[.scleraPlate] ?? fallbackMainTex
+            let rigMasksTex = layerTextures[.rigMasks] ?? fallbackMainTex
+            let eyelidSkinTex = layerTextures[.eyelidSkin] ?? blinkTex
+            let upperLashTex = layerTextures[.upperLash] ?? fallbackMainTex
+            let tapLeftTex = (useDetached ? earStrippedTextures[.tapLeft] : nil) ?? textures[.tapLeft] ?? fallbackMainTex
+            let tapRightTex = (useDetached ? earStrippedTextures[.tapRight] : nil) ?? textures[.tapRight] ?? fallbackMainTex
+
+            let mainTex: MTLTexture
+            if useDetached {
+                if effPose == .idle, let bodyTex = layerTextures[.bodyNoEars] {
+                    mainTex = bodyTex
+                } else if let stripped = earStrippedTextures[effPose] {
+                    mainTex = stripped
+                } else {
+                    mainTex = textures[effPose] ?? fallbackMainTex
+                }
+            } else {
+                mainTex = textures[effPose] ?? fallbackMainTex
+            }
+
+            // Pass 1: Tail
+            var tailVerts = buildSkeletalTailRibbon(overridePhase: time * 1.1, overrideAmp: 0.14)
+            encoder.setRenderPipelineState(tailPipeline)
+            encoder.setVertexBytes(&tailVerts, length: MemoryLayout<TailVertex>.stride * tailVerts.count, index: 0)
+            encoder.setFragmentTexture(tailTex, index: 0)
+            encoder.setFragmentSamplerState(samplerState, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tailVerts.count)
+
+            let rig = expression.rigParameters
+            // Pass 2: Detached Ears & Ahoge
+            if useDetached,
+               let partPipeline = detachedPartPipeline,
+               let earLTex = layerTextures[.earLeft],
+               let earRTex = layerTextures[.earRight],
+               let ahogeTex = layerTextures[.ahoge] {
+                encoder.setRenderPipelineState(partPipeline)
+                encoder.setFragmentSamplerState(samplerState, index: 0)
+
+                var earLU = DetachedPartUniforms(
+                    neckPivotX: 0.505, neckPivotY: 0.575,
+                    headTiltAngle: headTilt,
+                    bodyVertOffset: 0.0,
+                    partPivotX: 0.320, partPivotY: 0.245,
+                    partAngle: earTiltL ?? (rig.earAngleBiasL + headYaw * 0.032),
+                    parallaxX: headYaw * 0.0045,
+                    parallaxY: headPitch * 0.0035,
+                    nightAmbient: 0.0,
+                    partAlpha: 1.0
+                )
+                encoder.setFragmentTexture(earLTex, index: 0)
+                encoder.setFragmentBytes(&earLU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+                var earRU = DetachedPartUniforms(
+                    neckPivotX: 0.505, neckPivotY: 0.575,
+                    headTiltAngle: headTilt,
+                    bodyVertOffset: 0.0,
+                    partPivotX: 0.665, partPivotY: 0.215,
+                    partAngle: earTiltR ?? (rig.earAngleBiasR + headYaw * 0.032),
+                    parallaxX: headYaw * 0.0045,
+                    parallaxY: headPitch * 0.0035,
+                    nightAmbient: 0.0,
+                    partAlpha: 1.0
+                )
+                encoder.setFragmentTexture(earRTex, index: 0)
+                encoder.setFragmentBytes(&earRU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+                var ahogeU = DetachedPartUniforms(
+                    neckPivotX: 0.505, neckPivotY: 0.575,
+                    headTiltAngle: headTilt,
+                    bodyVertOffset: 0.0,
+                    partPivotX: 0.495, partPivotY: 0.145,
+                    partAngle: -headYaw * 0.08,
+                    parallaxX: headYaw * 0.0050,
+                    parallaxY: headPitch * 0.0040,
+                    nightAmbient: 0.0,
+                    partAlpha: 1.0
+                )
+                encoder.setFragmentTexture(ahogeTex, index: 0)
+                encoder.setFragmentBytes(&ahogeU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+
+            // Pass 3: Character Rig
+            let isLiveBaseBody = (effPose != .pout)
+            let faceOverlayActive: Float = (isLiveBaseBody && expression != .neutral && expression.spriteName != .idle) ? 1.0 : 0.0
+            let canParametric: Float = (isLiveBaseBody && expression.usesParametricOpenEyeRig) ? 1.0 : 0.0
+            var uniforms = CharacterUniforms(
+                time: time,
+                headTiltAngle: headTilt,
+                bodyPressY: 0.0,
+                shoulderBreathY: 0.0010,
+                ahogeWhipY: 0.0,
+                lookX: look.x,
+                lookY: look.y,
+                pendulumX: -headYaw * 0.25,
+                tapStrikeL: (effPose == .tapLeft || chordActive) ? 0.8 : 0.0,
+                tapStrikeR: (effPose == .tapRight || chordActive) ? 0.8 : 0.0,
+                earTwitchL: 0.0,
+                earTwitchR: 0.0,
+                keyGlow: 0.0,
+                holoOpen: 0.0,
+                holoFileWeight: 0.0,
+                holoAnalysisWeight: 0.0,
+                holoTerminalWeight: 0.0,
+                holoSuccessFlash: 0.0,
+                holoGlitchAlert: 0.0,
+                faceOverlayActive: faceOverlayActive,
+                eyeScaleL: !isLiveBaseBody ? 1.0 : (overrideEyeScaleL ?? 1.0),
+                eyeScaleR: !isLiveBaseBody ? 1.0 : (overrideEyeScaleR ?? 1.0),
+                useSmilePlane: expression.usesSmileLashPlane ? 1.0 : 0.0,
+                mouthScaleY: 1.0,
+                cheekWarmth: expression.targetCheekWarmth,
+                isLeftClosedPlate: expression.isLeftEyeClosed ? 1.0 : 0.0,
+                isRightClosedPlate: expression.isRightEyeClosed ? 1.0 : 0.0,
+                nightAmbient: 0.0,
+                drinkFillLevel: 1.0,
+                chamomileTeaBlend: 0.0,
+                wisp0X: 0, wisp0Y: 0, wisp0Alpha: 0, wisp0Kind: 0,
+                wisp1X: 0, wisp1Y: 0, wisp1Alpha: 0, wisp1Kind: 0,
+                wisp2X: 0, wisp2Y: 0, wisp2Alpha: 0, wisp2Kind: 0,
+                headYaw: headYaw,
+                headPitch: headPitch,
+                chordActive: (isLiveBaseBody && chordActive) ? 1.0 : 0.0,
+                useParametricEyeRig: canParametric,
+                upperLidDropL: rig.upperLidDropL,
+                upperLidDropR: rig.upperLidDropR,
+                lowerLidLiftL: rig.lowerLidLiftL,
+                lowerLidLiftR: rig.lowerLidLiftR,
+                lidSlantL: rig.lidSlantL,
+                lidSlantR: rig.lidSlantR,
+                browLiftL: rig.browLiftL,
+                browLiftR: rig.browLiftR,
+                browTiltL: rig.browTiltL,
+                browTiltR: rig.browTiltR,
+                pupilScale: rig.pupilScale,
+                mouthSmirk: rig.mouthSmirk,
+                useDetachedEars: useDetached ? 1.0 : 0.0
+            )
+            encoder.setRenderPipelineState(charPipeline)
+            encoder.setFragmentTexture(mainTex, index: 0)
+            encoder.setFragmentTexture(blinkTex, index: 1)
+            encoder.setFragmentTexture(faceTex, index: 2)
+            encoder.setFragmentTexture(happyTex, index: 3)
+            encoder.setFragmentTexture(irisesTex, index: 4)
+            encoder.setFragmentTexture(scleraTex, index: 5)
+            encoder.setFragmentTexture(rigMasksTex, index: 6)
+            encoder.setFragmentTexture(eyelidSkinTex, index: 7)
+            encoder.setFragmentTexture(upperLashTex, index: 8)
+            encoder.setFragmentTexture(tapLeftTex, index: 9)
+            encoder.setFragmentTexture(tapRightTex, index: 10)
+            encoder.setFragmentSamplerState(samplerState, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<CharacterUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+            encoder.endEncoding()
+            if let blit = cmdBuf.makeBlitCommandEncoder() {
+                blit.synchronize(resource: targetTex)
+                blit.endEncoding()
+            }
+            cmdBuf.commit()
+            cmdBuf.waitUntilCompleted()
+
+            var bgra = [UInt8](repeating: 0, count: size * size * 4)
+            targetTex.getBytes(&bgra, bytesPerRow: size * 4, from: MTLRegionMake2D(0, 0, size, size), mipmapLevel: 0)
+            // Swizzle BGRA -> RGBA for CGImage
+            var rgba = [UInt8](repeating: 0, count: size * size * 4)
+            for i in stride(from: 0, to: size * size * 4, by: 4) {
+                rgba[i]     = bgra[i + 2]
+                rgba[i + 1] = bgra[i + 1]
+                rgba[i + 2] = bgra[i]
+                rgba[i + 3] = bgra[i + 3]
+            }
+            let cs = CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: &rgba,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: size * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            return ctx.makeImage()
         }
 
         private func makePremultipliedTexture(from nsImage: NSImage, device: MTLDevice) -> MTLTexture? {
@@ -1739,7 +2386,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             return tex
         }
 
-        var isPipelineValid: Bool { tailPipeline != nil && charPipeline != nil }
+        var isPipelineValid: Bool { tailPipeline != nil && detachedPartPipeline != nil && charPipeline != nil }
 
         private func buildPipelines(device: MTLDevice) {
             let sampDesc = MTLSamplerDescriptor()
@@ -1753,6 +2400,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                   let tailV = library.makeFunction(name: "tailRibbonVertex"),
                   let tailF = library.makeFunction(name: "tailRibbonFragment"),
                   let charV = library.makeFunction(name: "live2dVertex"),
+                  let partF = library.makeFunction(name: "detachedPartFragment"),
                   let charF = library.makeFunction(name: "live2dFragment") else {
                 return
             }
@@ -1771,6 +2419,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             }
 
             self.tailPipeline = makeBlendedPipeline(vfn: tailV, ffn: tailF)
+            self.detachedPartPipeline = makeBlendedPipeline(vfn: charV, ffn: partF)
             self.charPipeline = makeBlendedPipeline(vfn: charV, ffn: charF)
         }
 
@@ -1786,6 +2435,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         struct TailVertex {
             float2 position;
             float2 uv;
+        };
+
+        struct DetachedPartUniforms {
+            float neckPivotX;
+            float neckPivotY;
+            float headTiltAngle;
+            float bodyVertOffset;
+            float partPivotX;
+            float partPivotY;
+            float partAngle;
+            float parallaxX;
+            float parallaxY;
+            float nightAmbient;
+            float partAlpha;
         };
 
         struct CharacterUniforms {
@@ -1831,6 +2494,23 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float wisp2Y;
             float wisp2Alpha;
             float wisp2Kind;
+            float headYaw;
+            float headPitch;
+            float chordActive;
+            float useParametricEyeRig;
+            float upperLidDropL;
+            float upperLidDropR;
+            float lowerLidLiftL;
+            float lowerLidLiftR;
+            float lidSlantL;
+            float lidSlantR;
+            float browLiftL;
+            float browLiftR;
+            float browTiltL;
+            float browTiltR;
+            float pupilScale;
+            float mouthSmirk;
+            float useDetachedEars;
         };
 
         // --- PASS 1: 18-Bone Constant-Length Skeletal Cat Tail ---
@@ -1852,7 +2532,39 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             return tailTex.sample(samp, in.uv);
         }
 
-        // --- PASS 2: Breathing Character + Smooth Pose Crossfade + Cozy Steam ---
+        // --- PASS 2: Skull-Locked Detached Cat Ears & Top Ahoge BEHIND Head Crown ---
+        fragment float4 detachedPartFragment(
+            VertexOut in [[stage_in]],
+            texture2d<float> partTex [[texture(0)]],
+            sampler samp [[sampler(0)]],
+            constant DetachedPartUniforms& p [[buffer(0)]]
+        ) {
+            if (p.partAlpha <= 0.004) { return float4(0.0); }
+            float2 uv = float2(in.uv.x, in.uv.y - p.bodyVertOffset);
+            // 1. Inverse neck-pivot head rotation (matches head crown 1:1!)
+            float2 neck = float2(p.neckPivotX, p.neckPivotY);
+            float cn = cos(p.headTiltAngle);
+            float sn = sin(p.headTiltAngle);
+            float2 relN = uv - neck;
+            float2 headUV = neck + float2(relN.x * cn + relN.y * sn, -relN.x * sn + relN.y * cn);
+
+            // 2. Subtle skull-locked parallax + independent part pivot rotation!
+            headUV -= float2(p.parallaxX, p.parallaxY);
+            float2 pivot = float2(p.partPivotX, p.partPivotY);
+            float cp = cos(p.partAngle);
+            float sp = sin(p.partAngle);
+            float2 relP = headUV - pivot;
+            float2 sampleUV = pivot + float2(relP.x * cp + relP.y * sp, -relP.x * sp + relP.y * cp);
+
+            float4 col = partTex.sample(samp, sampleUV) * p.partAlpha;
+            if (col.a < 0.003) { return float4(0.0); }
+            if (p.nightAmbient > 0.005) {
+                col.rgb = mix(col.rgb, col.rgb * float3(0.90, 0.92, 1.04), p.nightAmbient * 0.34);
+            }
+            return col;
+        }
+
+        // --- PASS 3: 2.5D Multi-Depth Live2D Character + Independent Paws + Parametric Face Rig + 3D Holo ---
         vertex VertexOut live2dVertex(uint vid [[vertex_id]]) {
             const float2 positions[4] = {
                 float2(-1.0, -1.0),
@@ -1929,18 +2641,29 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             texture2d<float> blinkTex [[texture(1)]],
             texture2d<float> faceTex [[texture(2)]],
             texture2d<float> happyTex [[texture(3)]],
+            texture2d<float> irisesTex [[texture(4)]],
+            texture2d<float> scleraTex [[texture(5)]],
+            texture2d<float> rigMasksTex [[texture(6)]],
+            texture2d<float> eyelidSkinTex [[texture(7)]],
+            texture2d<float> upperLashTex [[texture(8)]],
+            texture2d<float> tapLeftTex [[texture(9)]],
+            texture2d<float> tapRightTex [[texture(10)]],
             sampler samp [[sampler(0)]],
             constant CharacterUniforms& u [[buffer(0)]]
         ) {
             float2 uv = in.uv;
 
-            // 1. Living Breathing Lift + Cushioned Key-Press & Blink-Bridge Nod Offset
-            float upperBodyMask = smoothstep(0.745, 0.585, uv.y);
+            // Rock-solid slanted keyboard anchor: keeps the mechanical keyboard, desk mat & mug 100.0% motionless at ALL times!
+            float kbLineV = (516.0 - (uv.x * 640.0 - 200.0) * 0.178) / 640.0;
+            float aboveKB = smoothstep(kbLineV - 0.002, kbLineV - 0.028, uv.y);
+
+            // 1. Living Breathing Lift + Cushioned Key-Press Offset (strictly above keyboard line!)
+            float upperBodyMask = smoothstep(0.730, 0.580, uv.y) * aboveKB;
             float netVerticalOffset = (u.bodyPressY - u.shoulderBreathY) * upperBodyMask;
             float2 pressedUV = float2(uv.x, uv.y - netVerticalOffset);
 
-            // 2. Pure Euclidean Rigid Rotation around Neck Joint `(0.505, 0.575)`
-            float rotWeight = smoothstep(0.725, 0.535, pressedUV.y);
+            // 2. Pure Euclidean Rigid Rotation around Neck Joint `(0.505, 0.575)` (strictly above keyboard line!)
+            float rotWeight = smoothstep(0.715, 0.535, pressedUV.y) * aboveKB;
             float theta = u.headTiltAngle * rotWeight;
             float c = cos(theta);
             float s = sin(theta);
@@ -1948,109 +2671,270 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float2 rel = pressedUV - neckPivot;
             float2 sampleUV = neckPivot + float2(rel.x * c + rel.y * s, -rel.x * s + rel.y * c);
 
-            // 3. Soft Secondary Follow-Through on Ahoge & Cat Ear Tips
-            float ahogeTip = radialMask(sampleUV, float2(0.505, 0.090), float2(0.10, 0.085)) * smoothstep(0.18, 0.04, sampleUV.y);
-            sampleUV.x -= u.pendulumX * 0.011 * ahogeTip;
-            sampleUV.y -= u.ahogeWhipY * 0.85 * ahogeTip;
+            // 3. Cohesive, Anatomically Solid Subtle 2.5D Depth (ZERO rubber-face stretching or deformed hairclip!)
+            float4 maskSample = rigMasksTex.sample(samp, sampleUV);
+            float backHairMask = maskSample.b;
+            float bangsCrown = smoothstep(0.455, 0.340, sampleUV.y) * smoothstep(0.08, 0.18, sampleUV.y)
+                             * smoothstep(0.24, 0.36, sampleUV.x) * smoothstep(0.76, 0.64, sampleUV.x);
+            float frontBangsMask = bangsCrown * (1.0 - backHairMask);
 
-            float earTipL = radialMask(sampleUV, float2(0.285, 0.145), float2(0.085, 0.085)) * smoothstep(0.22, 0.08, sampleUV.y);
-            float earTipR = radialMask(sampleUV, float2(0.685, 0.135), float2(0.085, 0.085)) * smoothstep(0.22, 0.08, sampleUV.y);
-            sampleUV.x += u.earTwitchL * 0.008 * earTipL;
-            sampleUV.y -= (u.earTwitchL * 0.006 + u.ahogeWhipY * 0.40) * earTipL;
-            sampleUV.x -= u.earTwitchR * 0.008 * earTipR;
-            sampleUV.y -= (u.earTwitchR * 0.006 + u.ahogeWhipY * 0.40) * earTipR;
+            // 3a. Back Hair Curtain: gentle natural follow-through + tranquil subtle silk drift
+            if (backHairMask > 0.01) {
+                float silkWave = sin(u.time * 1.05 + sampleUV.y * 7.0) * 0.0020 + cos(u.time * 0.65 + sampleUV.y * 4.0) * 0.0010;
+                sampleUV.x += (u.headYaw * 0.0095 - u.pendulumX * 0.0055 - silkWave) * backHairMask;
+                sampleUV.y += u.headPitch * 0.003 * backHairMask;
+            }
 
-            // Slow silk breeze on lower loose hair curls (`y in 0.54 ... 0.75`)
-            float lowerHairBand = smoothstep(0.54, 0.62, sampleUV.y) * smoothstep(0.76, 0.69, sampleUV.y);
-            float outerHairSides = smoothstep(0.35, 0.24, sampleUV.x) + smoothstep(0.66, 0.76, sampleUV.x);
-            sampleUV.x -= (sin(u.time * 1.15 + sampleUV.y * 8.0) * 0.0026 + u.pendulumX * 0.0038) * lowerHairBand * outerHairSides;
+            // 3b. Gentle Torso Ribcage Breathing (`y in 0.56..0.72`, strictly above keyboard!)
+            float torsoBreathMask = smoothstep(0.56, 0.62, sampleUV.y) * smoothstep(0.72, 0.67, sampleUV.y) * (1.0 - backHairMask) * aboveKB;
+            if (torsoBreathMask > 0.01) {
+                float expandX = 1.0 + u.shoulderBreathY * 2.4 * torsoBreathMask;
+                sampleUV.x = 0.512 + (sampleUV.x - 0.512) / expandX - u.headYaw * 0.0025 * torsoBreathMask;
+            }
 
-            // 4. Per-Eye Iris Gaze Shift (only moves open eyes!)
+            // 3c. Restrained Cohesive 2.5D Head Perspective Turn (preserves exact anime cheek & hairclip proportions!)
+            float headSphere = smoothstep(0.585, 0.485, sampleUV.y) * (1.0 - backHairMask * 0.85);
+            if (headSphere > 0.01) {
+                float centerBell = saturate(1.0 - pow((sampleUV.x - 0.515) / 0.275, 2.0));
+                float depthPush = 0.58 + 0.42 * centerBell;
+                sampleUV.x -= u.headYaw * (0.0072 * depthPush + 0.0038 * frontBangsMask) * headSphere;
+                sampleUV.y -= u.headPitch * (0.0048 * depthPush + 0.0022 * frontBangsMask) * headSphere;
+            }
+
+            // 3d. Fallback Soft Ear & Ahoge Tip Follow-Through (only when NOT using detached Pass 2 ears, e.g. daily poses/pout!)
+            if (u.useDetachedEars < 0.5) {
+                float ahogeTip = radialMask(sampleUV, float2(0.505, 0.090), float2(0.10, 0.085)) * smoothstep(0.18, 0.04, sampleUV.y);
+                sampleUV.x -= u.pendulumX * 0.011 * ahogeTip;
+                sampleUV.y -= u.ahogeWhipY * 0.85 * ahogeTip;
+
+                float earTipL = radialMask(sampleUV, float2(0.285, 0.145), float2(0.085, 0.085)) * smoothstep(0.22, 0.08, sampleUV.y);
+                float earTipR = radialMask(sampleUV, float2(0.685, 0.135), float2(0.085, 0.085)) * smoothstep(0.22, 0.08, sampleUV.y);
+                sampleUV.x += u.earTwitchL * 0.008 * earTipL;
+                sampleUV.y -= (u.earTwitchL * 0.006 + u.ahogeWhipY * 0.40) * earTipL;
+                sampleUV.x -= u.earTwitchR * 0.008 * earTipR;
+                sampleUV.y -= (u.earTwitchR * 0.006 + u.ahogeWhipY * 0.40) * earTipR;
+            }
+
+            // 4. Fallback Micro-Iris Gaze Shift (used on non-parametric expressions like `chinRest` / `pout`)
             float openL = (1.0 - u.isLeftClosedPlate) * smoothstep(0.22, 0.75, u.eyeScaleL);
             float openR = (1.0 - u.isRightClosedPlate) * smoothstep(0.22, 0.75, u.eyeScaleR);
             float irisL = radialMask(sampleUV, float2(0.435, 0.456), float2(0.038, 0.036)) * openL;
             float irisR = radialMask(sampleUV, float2(0.612, 0.450), float2(0.036, 0.036)) * openR;
             float irisMask = max(irisL, irisR);
-            float2 gazeUV = sampleUV - float2(u.lookX * 0.0030, u.lookY * 0.0024) * irisMask;
+            float2 gazeUV = (u.useParametricEyeRig > 0.5)
+                ? sampleUV
+                : (sampleUV - float2(u.lookX * 0.0038, u.lookY * 0.0028) * irisMask);
 
-            // 5. Cushioned Wrist Micro-Press (`y >= 0.69`)
-            float handLMask = radialMask(uv, float2(0.445, 0.775), float2(0.092, 0.055));
-            float handRMask = radialMask(uv, float2(0.690, 0.745), float2(0.092, 0.055));
-            gazeUV.y -= u.tapStrikeL * 0.010 * handLMask;
-            gazeUV.y -= u.tapStrikeR * 0.010 * handRMask;
+            // 5. Authentic Artist Body & Hands Sample (100% solid opaque — ZERO crossfade! Dual-hand chord stitches `tapLeft` | `tapRight` at exact 1px-diff column `0.555`!)
+            float4 baseCol = (u.chordActive > 0.5)
+                ? ((gazeUV.x < 0.555) ? tapLeftTex.sample(samp, gazeUV) : tapRightTex.sample(samp, gazeUV))
+                : mainTex.sample(samp, gazeUV);
 
-            // 6. Crisp Single-Pose Sample (ZERO `prevTex` ghosted arm/head double-exposure!)
-            float4 baseCol = mainTex.sample(samp, gazeUV);
-
-            // 7. Zero-Overlap Single-Face Expression + Physical Blink-Bridge & Speech Lip Articulation
-            if (baseCol.a > 0.01) {
-                float2 fEll = (sampleUV - float2(0.525, 0.448)) / float2(0.168, 0.115);
+            // 7. True Parametric Live2D Face Rig: Hair-Free Eyebrows, Clipped Wide-Range Irises, Studio Tapered Eyelids & Smirk Mouth!
+            if (baseCol.a > 0.01 && (u.faceOverlayActive > 0.5 || u.useParametricEyeRig > 0.5 || u.eyeScaleL < 0.995 || u.eyeScaleR < 0.995 || abs(u.mouthScaleY - 1.0) > 0.015)) {
+                float2 fEll = (sampleUV - float2(0.525, 0.448)) / float2(0.175, 0.125);
                 float fDist = length(fEll);
-                if (fDist < 1.02) {
-                    float fMask = smoothstep(1.02, 0.72, fDist);
+                if (fDist < 1.05) {
+                    float fMask = smoothstep(1.05, 0.72, fDist);
                     if (sampleUV.x > 0.615 && sampleUV.y < 0.400) {
                         float clipDist = length((sampleUV - float2(0.680, 0.315)) / float2(0.075, 0.085));
                         fMask *= smoothstep(0.84, 1.18, clipDist);
                     }
 
-                    // Sample ONLY the single committed face expression (never mixing two expressions together!)
+                    // Sample ONLY the single committed face expression (ZERO double-expression ghosting!)
                     float4 activeFaceCol = (u.faceOverlayActive > 0.5) ? faceTex.sample(samp, gazeUV) : baseCol;
+                    float4 faceRigMask = rigMasksTex.sample(samp, sampleUV);
 
-                    // 7a. Mouth Vertical Articulation on the SINGLE active face (lip cushion + dialogue syllables!)
-                    float mZone = smoothstep(0.05, 0.50, radialMask(sampleUV, float2(0.537, 0.534), float2(0.048, 0.025)))
-                                * smoothstep(0.515, 0.521, sampleUV.y);
-                    if (mZone > 0.001 && abs(u.mouthScaleY - 1.0) > 0.015) {
+                    // 7a. Hair-Free Real-Artist Eyebrow Smooth UV Warp (`R` channel strictly at `y <= 0.408`, ZERO fake lines or double brows!)
+                    if (u.useParametricEyeRig > 0.5 && sampleUV.y <= 0.408) {
+                        float browMask = faceRigMask.r;
+                        if (browMask > 0.05) {
+                            bool isLeftBrow = (sampleUV.x < 0.52);
+                            float bLift = isLeftBrow ? u.browLiftL : u.browLiftR;
+                            float bTilt = isLeftBrow ? u.browTiltL : u.browTiltR;
+                            if (abs(bLift) > 0.04 || abs(bTilt) > 0.04) {
+                                float bCX = isLeftBrow ? 0.436 : 0.610;
+                                float tiltSign = isLeftBrow ? 1.0 : -1.0;
+                                float shiftV = clamp(bLift * 0.0044 - bTilt * tiltSign * (sampleUV.x - bCX) * 0.068, -0.0052, 0.0052);
+                                float2 warpedBrowUV = float2(sampleUV.x, sampleUV.y + shiftV);
+                                float warpedMask = (warpedBrowUV.y <= 0.404) ? rigMasksTex.sample(samp, warpedBrowUV).r : 0.0;
+                                if (warpedMask > 0.35) {
+                                    float bFill = smoothstep(0.08, 0.55, browMask) * smoothstep(0.35, 0.72, warpedMask);
+                                    float3 shiftedBrow = mainTex.sample(samp, warpedBrowUV).rgb;
+                                    activeFaceCol.rgb = mix(activeFaceCol.rgb, shiftedBrow, bFill);
+                                }
+                            }
+                        }
+                    }
+
+                    // 7b. Exact-Original-Color Clipped Irises (`R` channel at `y > 0.415`) — ZERO white fog washout, ZERO double lid shadow!
+                    if (u.useParametricEyeRig > 0.5 && sampleUV.y > 0.415) {
+                        float eyeAp = faceRigMask.r;
+                        if (eyeAp > 0.02) {
+                            bool isL = (sampleUV.x < 0.52);
+                            float2 irisCenter = isL ? float2(0.439, 0.461) : float2(0.608, 0.456);
+                            float3 scleraRGB = scleraTex.sample(samp, sampleUV).rgb;
+
+                            // Natural anatomically bounded gaze shift (`±0.0105 X / ±0.0068 Y`) + gentle pupil scale!
+                            float2 gazeShift = float2(u.lookX * 0.0105, u.lookY * 0.0068);
+                            float2 shifted = sampleUV - gazeShift;
+                            float pScale = clamp(u.pupilScale, 0.92, 1.12);
+                            float2 irisUV = irisCenter + (shifted - irisCenter) / pScale;
+                            float4 irisSample = irisesTex.sample(samp, irisUV);
+
+                            // Pure artist-exact composite: 100% original vivid ruby-magenta & honey-amber colors preserved verbatim!
+                            float3 eyeComposite = scleraRGB * (1.0 - irisSample.a) + irisSample.rgb;
+                            activeFaceCol.rgb = mix(activeFaceCol.rgb, eyeComposite, eyeAp);
+                        }
+                    }
+
+                    // 7c. Mouth Vertical Articulation + Sly Corner Smirk (`嘴角微勾`)
+                    float mZone = smoothstep(0.05, 0.50, radialMask(sampleUV, float2(0.537, 0.534), float2(0.052, 0.028)))
+                                * smoothstep(0.512, 0.520, sampleUV.y);
+                    if (mZone > 0.001 && (abs(u.mouthScaleY - 1.0) > 0.015 || abs(u.mouthSmirk) > 0.04)) {
                         float3 chinSkin = mainTex.sample(samp, float2(0.536, 0.552)).rgb;
-                        float warpedMV = 0.521 + (sampleUV.y - 0.521) / max(0.28, u.mouthScaleY);
+                        float cornerCurl = u.mouthSmirk * 0.0095 * smoothstep(0.520, 0.564, sampleUV.x);
+                        float warpedMV = 0.521 + (sampleUV.y + cornerCurl - 0.521) / max(0.28, u.mouthScaleY);
                         float3 mRGB = chinSkin;
-                        if (warpedMV >= 0.515 && warpedMV <= 0.551) {
+                        if (warpedMV >= 0.512 && warpedMV <= 0.553) {
                             float3 sRGB = (u.faceOverlayActive > 0.5)
                                 ? faceTex.sample(samp, float2(sampleUV.x, warpedMV)).rgb
                                 : mainTex.sample(samp, float2(sampleUV.x, warpedMV)).rgb;
-                            float botFeather = smoothstep(0.551, 0.546, warpedMV);
+                            float botFeather = smoothstep(0.553, 0.546, warpedMV);
                             mRGB = mix(chinSkin, sRGB, botFeather);
                         }
                         activeFaceCol.rgb = mix(activeFaceCol.rgb, mRGB, mZone);
                     }
 
-                    // 7b. Per-Eye Physical Eyelid Compression (drives blinks, winks & blink-bridge switches with ZERO ghosting!)
-                    float eZoneL = radialMask(sampleUV, float2(0.431, 0.453), float2(0.074, 0.056));
-                    float eZoneR = radialMask(sampleUV, float2(0.614, 0.446), float2(0.068, 0.054));
+                    // 7d. Studio Hair-Occluded Parametric Upper/Lower Eyelids + Tapered Cat-Eye Eyelashes + Blink-Bridge (ZERO stray lashes!)
+                    float eyeSocket = faceRigMask.g;
+                    float eZoneL = radialMask(sampleUV, float2(0.431, 0.453), float2(0.082, 0.060));
+                    float eZoneR = radialMask(sampleUV, float2(0.614, 0.446), float2(0.076, 0.058));
                     float maxE = max(eZoneL, eZoneR);
-                    if (maxE > 0.01) {
-                        bool isLeft = (eZoneL >= eZoneR);
+                    if (maxE > 0.01 || eyeSocket > 0.01) {
+                        bool isLeft = (sampleUV.x < 0.52);
                         float isClosedPlate = isLeft ? u.isLeftClosedPlate : u.isRightClosedPlate;
                         float eyeScale = isLeft ? u.eyeScaleL : u.eyeScaleR;
+                        float uDrop = (u.useParametricEyeRig > 0.5) ? (isLeft ? u.upperLidDropL : u.upperLidDropR) : 0.0;
+                        float lLift = (u.useParametricEyeRig > 0.5) ? (isLeft ? u.lowerLidLiftL : u.lowerLidLiftR) : 0.0;
+                        float slant = (u.useParametricEyeRig > 0.5) ? (isLeft ? u.lidSlantL : u.lidSlantR) : 0.0;
 
-                        if (isClosedPlate < 0.5 && eyeScale < 0.995) {
-                            float4 unwarpedFace = (u.faceOverlayActive > 0.5) ? faceTex.sample(samp, sampleUV) : mainTex.sample(samp, sampleUV);
+                        if (isClosedPlate < 0.5 && (eyeScale < 0.995 || uDrop > 0.015 || lLift > 0.015)) {
                             float4 blinkSample = blinkTex.sample(samp, sampleUV);
                             float4 happySample = happyTex.sample(samp, sampleUV);
-                            float bangsDiff = abs(unwarpedFace.r - blinkSample.r) + abs(unwarpedFace.g - blinkSample.g) + abs(unwarpedFace.b - blinkSample.b);
-                            float isUnderBangs = smoothstep(0.012, 0.075, bangsDiff);
 
                             bool smilePlane = (u.useSmilePlane > 0.5);
-                            float closeY = smilePlane ? (isLeft ? 0.4460 : 0.4390) : (isLeft ? 0.4760 : 0.4675);
-                            float topOpenY = isLeft ? 0.4060 : 0.3990;
-                            float botOpenY = isLeft ? 0.4930 : 0.4840;
+                            float eyeCX = isLeft ? 0.436 : 0.608;
+                            float eyeRX = isLeft ? 0.056 : 0.053;
+                            float closeY = smilePlane ? (isLeft ? 0.4460 : 0.4390) : (isLeft ? 0.4740 : 0.4660);
+                            float topOpenY = isLeft ? 0.4210 : 0.4165;
+                            float botOpenY = isLeft ? 0.4885 : 0.4815;
 
-                            float3 eyeRGB;
-                            if (eyeScale <= 0.24) {
-                                eyeRGB = smilePlane ? happySample.rgb : blinkSample.rgb;
-                            } else {
-                                float warpedV = closeY + (sampleUV.y - closeY) / eyeScale;
-                                float3 cleanSkin = (sampleUV.y < closeY) ? blinkSample.rgb : (smilePlane ? happySample.rgb : activeFaceCol.rgb);
-                                eyeRGB = cleanSkin;
-                                if (warpedV >= topOpenY && warpedV <= botOpenY) {
-                                    float2 wUV = float2(gazeUV.x, warpedV - u.lookY * 0.0024 * irisMask);
-                                    float3 wrgb = (u.faceOverlayActive > 0.5) ? faceTex.sample(samp, wUV).rgb : mainTex.sample(samp, wUV).rgb;
-                                    float fTop = smoothstep(topOpenY, topOpenY + 0.006, warpedV);
-                                    float fBot = smilePlane ? smoothstep(botOpenY, botOpenY - 0.006, warpedV) : 1.0;
-                                    eyeRGB = mix(cleanSkin, wrgb, fTop * fBot);
+                            // UNIFIED LIVE2D REAL-ARTIST WINGED EYELASH DEFORMER:
+                            // Uses Hakimi's REAL hand-drawn winged upper eyelash (`upperLashTex`) + spotless healed artist eyelid skin (`eyelidSkinTex`)
+                            // across ALL parametric expressions (`neutral`, `halfLidded`, `smugTease`, `drowsyFight`) AND EVERY blink / cross-plate bridge!
+                            // `mix(uDrop, 0.96, blinkCloseAmt)` is C∞ smooth & strictly monotonic -> ZERO floating outer lash tips, ZERO straight shader bars, ZERO pop!
+                            float blinkCloseAmt = saturate((1.0 - eyeScale) / 0.84);
+                            bool useUnifiedParametricBlink = (u.useParametricEyeRig > 0.5);
+                            float effUDrop = useUnifiedParametricBlink ? mix(uDrop, 0.96, blinkCloseAmt) : uDrop;
+
+                            // 1) Studio Live2D Real-Eyelash Half-Lid / Drowsy / Smug / Unified Blink (`eyeSocket` covers 100% of outer wings & excludes front bangs!)
+                            if (useUnifiedParametricBlink && (effUDrop > 0.010 || lLift > 0.015) && eyeSocket > 0.01) {
+                                // UNIFIED LIVE2D REAL-ARTIST WINGED EYELASH DEFORMER (100% PURE GEOMETRIC MOTION — ZERO CROSSFADE!):
+                                float eyeCX = isLeft ? 0.436 : 0.612;
+                                float eyeRX = isLeft ? 0.056 : 0.054;
+                                float nx = (sampleUV.x - eyeCX) / eyeRX;
+                                float outerCoord = isLeft ? -nx : nx;
+                                float slantDir = isLeft ? 1.0 : -1.0;
+
+                                float openTopY = (isLeft ? 0.440 : 0.433) + 0.0055 * min(1.3, nx * nx);
+                                float eyeH = isLeft ? 0.049 : 0.048;
+                                // Smile closing curves the lash gently UP into a joyful `^` arch; neutral/nap closing relaxes smoothly into `◡`!
+                                float archShape = smilePlane
+                                    ? (-effUDrop * 0.0085 * (1.0 - min(1.0, nx * nx)))
+                                    : (effUDrop * 0.0068 * (1.0 - min(1.0, nx * nx)));
+                                float wingRelax = effUDrop * (smilePlane ? -0.0018 : 0.0042) * smoothstep(0.40, 1.15, outerCoord);
+                                float slantDelta = slant * slantDir * (sampleUV.x - eyeCX) * 0.12 * (1.0 - blinkCloseAmt * 0.75);
+                                float dropV = effUDrop * eyeH * (smilePlane ? 0.72 : 0.86) + archShape + wingRelax + slantDelta;
+                                float lidCutV = openTopY + dropV;
+                                float effLowerLift = max(lLift, smilePlane ? (effUDrop * 0.48) : (effUDrop * 0.16));
+                                float lowerEdge = (isLeft ? 0.489 : 0.482) - effLowerLift * eyeH * 0.45;
+
+                                // Layer 0: Clean healed artist eyelid skin & exact side-hair behind outer lash wings
+                                float3 composed = eyelidSkinTex.sample(samp, sampleUV).rgb;
+
+                                // Layer 1: Clipped vivid ruby/amber iris + sclera cleanly covered by sweeping eyelid (0% iris at effUDrop -> 1.0!)
+                                float belowCut = smoothstep(lidCutV - 0.0022, lidCutV + 0.0018, sampleUV.y);
+                                float aboveLower = (effLowerLift > 0.015) ? smoothstep(lowerEdge + 0.0025, lowerEdge - 0.0020, sampleUV.y) : 1.0;
+                                float eyeReveal = belowCut * aboveLower * (1.0 - smoothstep(0.88, 0.96, effUDrop));
+                                if (eyeReveal > 0.005) {
+                                    float3 eyeCol = activeFaceCol.rgb;
+                                    if (faceRigMask.r > 0.05 && sampleUV.y > 0.415) {
+                                        float castS = smoothstep(lidCutV + 0.015, lidCutV + 0.001, sampleUV.y)
+                                                    * smoothstep(1.05, 0.72, abs(nx)) * min(1.0, effUDrop * 2.0);
+                                        eyeCol *= float3(1.0 - castS * 0.22, 1.0 - castS * 0.24, 1.0 - castS * 0.20);
+                                    }
+                                    composed = mix(composed, eyeCol, eyeReveal);
                                 }
+
+                                // Soft cheek-lift lower rim for gentle teasing/smug warmth
+                                if (lLift > 0.015 && sampleUV.y > lowerEdge - 0.004) {
+                                    float rimLine = exp(-pow((sampleUV.y - lowerEdge) / 0.0015, 2.0)) * smoothstep(0.92, 0.42, abs(nx));
+                                    composed = mix(composed, float3(0.56, 0.36, 0.46), rimLine * 0.24);
+                                }
+
+                                // Delicate soft anime eyelid crease gliding above the lowered upper lash
+                                float creaseY = lidCutV - 0.022;
+                                float creaseMask = exp(-pow((sampleUV.y - creaseY) / 0.0015, 2.0))
+                                                 * smoothstep(0.82, 0.35, abs(nx))
+                                                 * smoothstep(0.20, 0.42, effUDrop)
+                                                 * (1.0 - smoothstep(0.74, 0.90, effUDrop)) * 0.24;
+                                composed = mix(composed, float3(0.72, 0.54, 0.62), creaseMask);
+
+                                // Layer 2: REAL artist-drawn winged upper eyelash deformed smoothly down by `dropV` (ZERO alpha crossfade!)
+                                float4 lashSample = upperLashTex.sample(samp, float2(sampleUV.x, sampleUV.y - dropV));
+                                composed = lashSample.rgb + composed * (1.0 - lashSample.a);
+
+                                // Layer 3: Hair-free `eyeSocket` composite -> front purple bangs stay 100% crisp in front!
+                                float sockFill = smoothstep(0.05, 0.45, eyeSocket);
+                                activeFaceCol.rgb = mix(activeFaceCol.rgb, composed, sockFill);
                             }
-                            float eyeW = isUnderBangs * smoothstep(0.0, 0.20, maxE);
-                            activeFaceCol.rgb = mix(activeFaceCol.rgb, eyeRGB, eyeW);
+
+                            // 2) Crisp physical blink-bridge compression for neutral / smile-plane / illustrated cross-plate transitions
+                            if (!useUnifiedParametricBlink && eyeScale < 0.995) {
+                                float3 eyeRGB;
+                                if (eyeScale <= 0.24) {
+                                    eyeRGB = smilePlane ? happySample.rgb : blinkSample.rgb;
+                                } else {
+                                    float warpedV = closeY + (sampleUV.y - closeY) / eyeScale;
+                                    float3 cleanSkin = (sampleUV.y < closeY) ? blinkSample.rgb : (smilePlane ? happySample.rgb : activeFaceCol.rgb);
+                                    eyeRGB = cleanSkin;
+                                    if (warpedV >= topOpenY && warpedV <= botOpenY) {
+                                        float2 wUV = float2(gazeUV.x, warpedV - u.lookY * 0.0024 * irisMask);
+                                        float3 wrgb = (u.faceOverlayActive > 0.5) ? faceTex.sample(samp, wUV).rgb : mainTex.sample(samp, wUV).rgb;
+                                        float fTop = smoothstep(topOpenY, topOpenY + 0.006, warpedV);
+                                        float fBot = smilePlane ? smoothstep(botOpenY, botOpenY - 0.006, warpedV) : 1.0;
+                                        eyeRGB = mix(cleanSkin, wrgb, fTop * fBot);
+                                    }
+                                }
+                                float eyeW = max(eyeSocket, smoothstep(0.0, 0.22, maxE) * smoothstep(0.012, 0.075, abs(activeFaceCol.r - blinkSample.r) + abs(activeFaceCol.g - blinkSample.g) + abs(activeFaceCol.b - blinkSample.b)));
+                                activeFaceCol.rgb = mix(activeFaceCol.rgb, eyeRGB, eyeW);
+                            }
+                        } else if (isClosedPlate >= 0.5 && eyeScale < 0.995) {
+                            // Smooth gentle vertical squeeze for closed-to-closed transitions (`happySmile ^ ^ <-> cozyPeace ◡ ◡`)!
+                            float eyeCX = isLeft ? 0.436 : 0.608;
+                            float closeY = isLeft ? 0.456 : 0.450;
+                            float4 blinkSample = blinkTex.sample(samp, sampleUV);
+                            float warpedV = closeY + (sampleUV.y - closeY) / max(0.32, eyeScale);
+                            float3 safeSkin = float3(0.996, 0.915, 0.890);
+                            float3 squeezedRGB = safeSkin;
+                            if (warpedV >= 0.415 && warpedV <= 0.488) {
+                                squeezedRGB = (u.faceOverlayActive > 0.5)
+                                    ? faceTex.sample(samp, float2(sampleUV.x, warpedV)).rgb
+                                    : blinkSample.rgb;
+                            }
+                            float sockFill = smoothstep(0.06, 0.44, eyeSocket);
+                            activeFaceCol.rgb = mix(activeFaceCol.rgb, squeezedRGB, sockFill * smoothstep(0.070, 0.030, abs(sampleUV.x - eyeCX)));
                         }
                     }
 
@@ -2077,10 +2961,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     baseCol.rgb = mix(baseCol.rgb, float3(0.99, 0.60, 0.67) * baseCol.a, bZone * exAmt * 0.18);
                 }
 
-                float glintL = radialMask(sampleUV, float2(0.424, 0.444), float2(0.011, 0.010)) * openL;
-                float glintR = radialMask(sampleUV, float2(0.603, 0.439), float2(0.010, 0.010)) * openR;
-                float twinkle = (0.5 + 0.5 * sin(u.time * 2.6)) * 0.14;
-                float3 eyeGlint = float3(1.0, 0.98, 1.0) * (max(glintL, glintR) * twinkle);
+                float glintL = radialMask(sampleUV, float2(0.424, 0.444), float2(0.010, 0.009)) * openL;
+                float glintR = radialMask(sampleUV, float2(0.603, 0.439), float2(0.009, 0.009)) * openR;
+                float twinkle = (0.5 + 0.5 * sin(u.time * 2.2)) * 0.035;
+                float3 eyeGlint = float3(1.0, 0.99, 1.0) * (max(glintL, glintR) * twinkle);
 
                 float bounceGlowZone = radialMask(sampleUV, float2(0.56, 0.69), float2(0.28, 0.20));
                 float3 keyBounceLight = float3(0.80, 0.66, 1.0) * (u.keyGlow * bounceGlowZone * 0.16);
@@ -2101,7 +2985,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     sheenTint += float3(1.00, 0.78, 0.44) * (deskLampZone * u.nightAmbient * 0.145);
                 }
 
-                // Living Drink Prop inside Mug Top Oval `center = (0.8672, 0.7867), radii = (0.052, 0.021)`
+                // Living drink level & midnight golden chamomile tea inside the stationary lavender latte mug
                 float mugOval = radialMask(sampleUV, float2(0.8672, 0.7867), float2(0.0525, 0.0215));
                 if (mugOval > 0.01) {
                     // As drink is sipped (`drinkFillLevel: 1.0 -> 0.25`), reveal warm inner ceramic wall shadow along upper rim
@@ -2337,18 +3221,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             }
 
-            // 10. Ambient Cozy Latte Steam Wisps (slow, soothing procedural vapor rising from `(0.858, 0.742)`)
-            if (uv.x > 0.79 && uv.x < 0.94 && uv.y > 0.51 && uv.y < 0.746) {
-                float hNorm = saturate((0.744 - uv.y) / 0.225);
+            // 10. Ambient Cozy Latte Steam Wisps
+            float steamOriginX = 0.858;
+            float steamOriginY = 0.744;
+            if (abs(uv.x - steamOriginX) < 0.075 && uv.y > (steamOriginY - 0.23) && uv.y < steamOriginY + 0.004) {
+                float hNorm = saturate((steamOriginY - uv.y) / 0.225);
                 float env = smoothstep(0.0, 0.16, hNorm) * pow(1.0 - hNorm, 1.55);
 
                 float scroll1 = hNorm * 4.2 - u.time * 0.78;
-                float center1 = 0.852 + sin(scroll1) * (0.006 + hNorm * 0.014);
+                float center1 = (steamOriginX - 0.006) + sin(scroll1) * (0.006 + hNorm * 0.014);
                 float width1  = 0.010 + hNorm * 0.016;
                 float wisp1   = exp(-pow((uv.x - center1) / width1, 2.0)) * (0.68 + 0.32 * sin(scroll1 * 0.7 + 1.1));
 
                 float scroll2 = hNorm * 4.8 - u.time * 0.62 + 2.3;
-                float center2 = 0.866 + cos(scroll2) * (0.005 + hNorm * 0.013);
+                float center2 = (steamOriginX + 0.008) + cos(scroll2) * (0.005 + hNorm * 0.013);
                 float width2  = 0.009 + hNorm * 0.015;
                 float wisp2   = exp(-pow((uv.x - center2) / width2, 2.0)) * (0.62 + 0.38 * cos(scroll2 * 0.6));
 

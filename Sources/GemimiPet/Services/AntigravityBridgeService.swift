@@ -70,7 +70,7 @@ public enum AnyDecodableValue: Decodable, Equatable {
 @MainActor
 public final class AntigravityBridgeService {
     nonisolated public static let pluginDirectoryName = "gemimi-pet"
-    nonisolated public static let currentPluginVersion = "1.3.0"
+    nonisolated public static let currentPluginVersion = "1.4.0"
 
     private weak var state: GameState?
     private weak var brain: GardenerBrain?
@@ -408,7 +408,6 @@ public final class AntigravityBridgeService {
                 )
                 state.live2dBridge.triggerHoloAlertGlitch(duration: 2.2)
                 state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
-                state.onSoundEvent?(.agyAlert)
                 let shortTool = Self.friendlyToolLabel(toolName)
                 state.say("呜…刚执行的「\(shortTool)」报错啦，留意一下喵！", mood: .cpuOverheat, duration: 4.2)
                 brain?.syncAIChoreographyLoop()
@@ -566,7 +565,6 @@ public final class AntigravityBridgeService {
             if isErrorStop {
                 state.live2dBridge.triggerHoloAlertGlitch(duration: 2.4)
                 state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
-                state.onSoundEvent?(.agyAlert)
                 state.say("\(tag)Antigravity 遇到异常中断，快去看看吧", mood: .cpuOverheat, duration: 5.2)
             } else if reason == "USER_CANCELED" {
                 state.say("收到，已暂停当前任务喵~", mood: .idle, duration: 2.6)
@@ -578,7 +576,6 @@ public final class AntigravityBridgeService {
 
                 state.live2dBridge.triggerHoloSuccessSweep(duration: 1.65)
                 brain?.triggerAntigravityCompletionCelebration(resumeOtherSessions: state.activeSessionCount > 0)
-                state.onSoundEvent?(.agyComplete)
                 state.say("\(tag)Antigravity 完工啦，快回来看看结果喵~", mood: .proud, duration: 5.0)
             }
 

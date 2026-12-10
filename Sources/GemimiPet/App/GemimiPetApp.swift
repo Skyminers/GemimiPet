@@ -9,7 +9,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var typingMonitor: GlobalTypingMonitor!
     private var agyBridge: AntigravityBridgeService!
     private var gitPulseMonitor: GitWorkspacePulseMonitor!
-    private var soundSynth: CuteSoundSynthesizer!
     private var mediaGrooveDetector: SystemMediaGrooveDetector!
     private var islandController: DesktopIslandController!
 
@@ -22,7 +21,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         installStandardEditMenu()
 
         let gameState = GameState()
-        let soundEngine = CuteSoundSynthesizer()
         let gardenerBrain = GardenerBrain(state: gameState)
         let keyMonitor = GlobalTypingMonitor()
         let bridgeService = AntigravityBridgeService(state: gameState, brain: gardenerBrain)
@@ -30,7 +28,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         let grooveDetector = SystemMediaGrooveDetector()
 
         self.state = gameState
-        self.soundSynth = soundEngine
         self.brain = gardenerBrain
         self.typingMonitor = keyMonitor
         self.agyBridge = bridgeService
@@ -40,20 +37,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         // Ensure global Antigravity plugin (`~/.gemini/config/plugins/gemimi-pet/`) is auto-installed & up-to-date on ANY Mac!
         _ = AntigravityBridgeService.ensureGlobalPluginUpToDate()
 
-        gameState.onSoundEvent = { [weak self] effect in
-            guard let self else { return }
-            self.soundSynth.play(
-                effect,
-                muted: self.state.save.soundMuted,
-                typingSoundEnabled: self.state.save.typingSoundEnabled,
-                typingTheme: self.state.save.typingSoundTheme,
-                keyPitchHint: self.state.lastKeyPitchHint
-            )
-        }
-
-        grooveDetector.selfLastPlaybackProvider = { [weak self] in
-            self?.soundSynth.lastSelfPlaybackAt ?? 0
-        }
         grooveDetector.onGrooveChanged = { [weak self] active in
             guard let self else { return }
             self.state.isGroovingToMusic = active
@@ -149,15 +132,10 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        Publishers.CombineLatest3(state.$activeSessions, state.$focusEndAt, state.$activeWellnessAlert)
-            .sink { [weak self] sessions, focusEnd, alert in
+        state.$activeSessions
+            .sink { [weak self] sessions in
                 guard let self else { return }
-                if let alert {
-                    self.statusItem.button?.title = alert.menuBarLabel
-                } else if let end = focusEnd, end > Date() {
-                    let mins = max(1, Int(ceil(end.timeIntervalSinceNow / 60.0)))
-                    self.statusItem.button?.title = " 🍅\(mins)m"
-                } else if !sessions.isEmpty {
+                if !sessions.isEmpty {
                     self.statusItem.button?.title = sessions.count > 1 ? " AI×\(sessions.count)" : " AI"
                 } else {
                     self.statusItem.button?.title = ""
@@ -197,13 +175,13 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 menu.addItem(item)
             }
             menu.addItem(.separator())
-            let opacityMenuItem = NSMenuItem(
-                title: "透明度（\(state.save.widgetOpacityPercent)%）",
+            let normalOpacityItem = NSMenuItem(
+                title: "常规透明度（\(state.save.widgetOpacityPercent)%）\(state.save.clickThroughLocked ? "" : " · 当前")",
                 action: nil,
                 keyEquivalent: ""
             )
-            let opacitySubmenu = NSMenu()
-            for pct in [100, 85, 70, 50, 35] {
+            let normalOpacitySubmenu = NSMenu()
+            for pct in [100, 85, 70, 50, 35, 25] {
                 let opt = NSMenuItem(
                     title: "\(pct)%",
                     action: #selector(selectOpacityPresetFromMenu(_:)),
@@ -211,10 +189,29 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 )
                 opt.tag = pct
                 opt.state = (state.save.widgetOpacityPercent == pct) ? .on : .off
-                opacitySubmenu.addItem(opt)
+                normalOpacitySubmenu.addItem(opt)
             }
-            opacityMenuItem.submenu = opacitySubmenu
-            menu.addItem(opacityMenuItem)
+            normalOpacityItem.submenu = normalOpacitySubmenu
+            menu.addItem(normalOpacityItem)
+
+            let clickThroughOpacityItem = NSMenuItem(
+                title: "穿透透明度（\(state.save.clickThroughOpacityPercent)%）\(state.save.clickThroughLocked ? " · 当前" : "")",
+                action: nil,
+                keyEquivalent: ""
+            )
+            let clickThroughOpacitySubmenu = NSMenu()
+            for pct in [100, 85, 78, 60, 45, 30] {
+                let opt = NSMenuItem(
+                    title: "\(pct)%",
+                    action: #selector(selectClickThroughOpacityPresetFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                opt.tag = pct
+                opt.state = (state.save.clickThroughOpacityPercent == pct) ? .on : .off
+                clickThroughOpacitySubmenu.addItem(opt)
+            }
+            clickThroughOpacityItem.submenu = clickThroughOpacitySubmenu
+            menu.addItem(clickThroughOpacityItem)
 
             let clickItem = NSMenuItem(
                 title: state.save.clickThroughLocked ? "关闭鼠标穿透" : "开启鼠标穿透",
@@ -273,6 +270,10 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func selectOpacityPresetFromMenu(_ sender: NSMenuItem) {
         state.setWidgetOpacityPercent(sender.tag)
+    }
+
+    @objc private func selectClickThroughOpacityPresetFromMenu(_ sender: NSMenuItem) {
+        state.setClickThroughOpacityPercent(sender.tag)
     }
 
     @objc private func quitAction() {

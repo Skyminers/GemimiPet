@@ -15,35 +15,17 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         return (state, brain, bridge, tempDir)
     }
 
-    // MARK: - 1. Music-Box Audio Synthesis, Legacy Theme Migration & Media Groove Debounce
+    // MARK: - 1. Legacy Save Compatibility & Media Groove Debounce
 
-    func testPentatonicMusicBoxSynthesisLegacyThemeMigrationAndMediaGrooveDebounce() throws {
-        // Legacy JSON with `typingSoundEnabled: true` (no `typingSoundTheme` key) -> migrates to `.creamyThock`
-        let legacyJSON = #"{"totalKeystrokes":88,"typingSoundEnabled":true}"#
+    func testLegacySaveCompatibilityAndMediaGrooveDebounce() throws {
+        // Legacy JSON containing removed sound/wellness keys must decode cleanly without error
+        let legacyJSON = #"{"totalKeystrokes":88,"typingSoundEnabled":true,"soundMuted":true,"restReminderEnabled":true,"focusDuration":25}"#
         let decodedLegacy = try JSONDecoder().decode(SavePayload.self, from: Data(legacyJSON.utf8))
-        XCTAssertEqual(decodedLegacy.typingSoundTheme, .creamyThock)
-        XCTAssertTrue(decodedLegacy.typingSoundEnabled)
+        XCTAssertEqual(decodedLegacy.totalKeystrokes, 88)
+        XCTAssertEqual(decodedLegacy.widgetOpacityPercent, 100)
+        XCTAssertEqual(decodedLegacy.clickThroughOpacityPercent, 78)
 
-        // New theme round-trip
-        var payload = SavePayload()
-        payload.typingSoundTheme = .starlightMusicBox
-        let encoded = try JSONEncoder().encode(payload)
-        let roundTripped = try JSONDecoder().decode(SavePayload.self, from: encoded)
-        XCTAssertEqual(roundTripped.typingSoundTheme, .starlightMusicBox)
-        XCTAssertTrue(roundTripped.typingSoundEnabled)
-
-        // Synthesize PCM buffers directly across pentatonic scale, spacebar fifth, enter chord & git commit chord
-        let synth = CuteSoundSynthesizer()
-        for hint in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let popBuf = synth.synthesizeBuffer(for: .typePop, typingTheme: .starlightMusicBox, keyPitchHint: hint)
-            XCTAssertNotNil(popBuf)
-            XCTAssertGreaterThan(popBuf?.frameLength ?? 0, 1000)
-        }
-        XCTAssertNotNil(synth.synthesizeBuffer(for: .typeSpace, typingTheme: .starlightMusicBox))
-        XCTAssertNotNil(synth.synthesizeBuffer(for: .typeEnter, typingTheme: .starlightMusicBox))
-        XCTAssertNotNil(synth.synthesizeBuffer(for: .gitCommitChord, typingTheme: .starlightMusicBox))
-
-        // CoreAudio groove state machine debounce & self-playback exclusion
+        // CoreAudio groove state machine debounce
         let detector = SystemMediaGrooveDetector()
         var reported: [Bool] = []
         detector.onGrooveChanged = { reported.append($0) }
@@ -185,8 +167,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         let initialHistory = "0000 1111 Dev <d@e.com> 1700000000 +0800\tcommit (initial): init project\n"
         try initialHistory.write(to: headLogURL, atomically: true, encoding: .utf8)
 
-        var emittedSounds: [SoundEffectKind] = []
-        state.onSoundEvent = { emittedSounds.append($0) }
         gitMonitor.onRepoTrackingChanged = { state.isGitRepoTracked = $0 }
         gitMonitor.onCommitDetected = { summary in
             brain.triggerGitCommitCelebration(summary: summary)
@@ -237,7 +217,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         XCTAssertEqual(state.save.dailyPulse.gitCommitsToday, 1)
         XCTAssertFalse(state.hasUncommittedCheckpointBookmark)
         XCTAssertEqual(state.starlightParticles.count, 10)
-        XCTAssertEqual(emittedSounds.last, .gitCommitChord)
         XCTAssertTrue(state.speechBubble?.contains("feat: add cat-star") == true)
     }
 
@@ -438,9 +417,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        var emittedSounds: [SoundEffectKind] = []
-        state.onSoundEvent = { emittedSounds.append($0) }
-
         // 1. Background `run_command` (`IsDaemon: true` or `WaitMsBeforeAsync <= 1000`) triggers `.backgroundTaskLaunch`!
         let daemonJSON = #"{"hookEventName":"PostToolUse","conversationId":"bg1","workspacePaths":["/tmp/Pet"],"toolCall":{"id":"t1","name":"run_command","args":{"IsDaemon":true,"WaitMsBeforeAsync":500,"toolSummary":"Dev server startup"}}}"#
         let daemonPayload = try JSONDecoder().decode(AntigravityHookPayload.self, from: Data(daemonJSON.utf8))
@@ -449,7 +425,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         XCTAssertEqual(state.agyActivity, .backgroundTask(label: "Dev server sta…"))
         XCTAssertEqual(state.live2dBridge.lastSignatureMotion, .backgroundTaskLaunch)
         XCTAssertEqual(state.live2dBridge.currentHoloMode, .terminalMatrix)
-        XCTAssertEqual(emittedSounds.last, .backgroundLaunch)
         XCTAssertTrue(state.live2dBridge.activeWisps.contains(where: { $0.kind == .browserAmber }))
         XCTAssertGreaterThanOrEqual(state.starlightParticles.count, 6)
 
@@ -469,7 +444,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         ))
         XCTAssertEqual(state.agyActivity, .backgroundTask(label: "后台任务巡航"))
         XCTAssertEqual(state.live2dBridge.lastSignatureMotion, .backgroundTaskLaunch)
-        XCTAssertEqual(emittedSounds.last, .backgroundLaunch)
 
         // 3. Final `Stop` with `fullyIdle: true` completes the background task with victory cheer!
         bridge.processPayload(AntigravityHookPayload(
@@ -480,7 +454,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         ))
         XCTAssertEqual(state.agyActivity, .idle)
         XCTAssertEqual(state.live2dBridge.lastSignatureMotion, .holoVictoryCheer)
-        XCTAssertEqual(emittedSounds.last, .agyComplete)
     }
 
     func testOpacityPercentageClampingPersistenceAndProminentWellnessAlerts() throws {
@@ -490,55 +463,64 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        // 1. Legacy save without `widgetOpacityPercent` defaults cleanly to 100%
+        // 1. Legacy save without `widgetOpacityPercent` / `clickThroughOpacityPercent` defaults cleanly (`100%` normal, `78%` click-through)
         let legacyData = Data(#"{"totalKeystrokes":12}"#.utf8)
         let decodedLegacy = try JSONDecoder().decode(SavePayload.self, from: legacyData)
         XCTAssertEqual(decodedLegacy.widgetOpacityPercent, 100)
+        XCTAssertEqual(decodedLegacy.clickThroughOpacityPercent, 78)
 
-        // 2. Clamping `[25...100]` & effective opacity calculation
+        // 2. Independent Clamping `[25...100]` & effective opacity switching between Normal vs Click-Through modes!
         state.setWidgetOpacityPercent(5)
         XCTAssertEqual(state.save.widgetOpacityPercent, 25)
         XCTAssertEqual(state.effectiveWidgetOpacity, 0.25, accuracy: 0.001)
 
         state.setWidgetOpacityPercent(180)
         XCTAssertEqual(state.save.widgetOpacityPercent, 100)
-        state.setWidgetOpacityPercent(75)
-        XCTAssertEqual(state.effectiveWidgetOpacity, 0.75, accuracy: 0.001)
+        state.setWidgetOpacityPercent(92)
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.92, accuracy: 0.001)
 
-        // 3. Multi-tier Pomodoro presets (`15 / 25 / 35 / 45 / 60` min), progress & completion banner
-        var emittedSounds: [SoundEffectKind] = []
-        state.onSoundEvent = { emittedSounds.append($0) }
-        XCTAssertEqual(decodedLegacy.focusDuration, .twentyFive)
+        // Adjusting click-through opacity MUST NOT overwrite normal opacity, and takes exact effect when click-through is ON!
+        state.setClickThroughOpacityPercent(10)
+        XCTAssertEqual(state.save.clickThroughOpacityPercent, 25)
+        XCTAssertEqual(state.save.widgetOpacityPercent, 92)
+        state.setClickThroughOpacityPercent(200)
+        XCTAssertEqual(state.save.clickThroughOpacityPercent, 100)
+        state.setClickThroughOpacityPercent(42)
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.92, accuracy: 0.001, "While click-through is OFF, normal opacity stays active")
 
-        let start = Date()
-        state.startFocusTimer(option: .fortyFive, now: start)
-        XCTAssertEqual(state.save.focusDuration, .fortyFive)
-        XCTAssertEqual(state.focusProgressFraction(at: start.addingTimeInterval(22.5 * 60)), 0.5, accuracy: 0.02)
+        state.save.clickThroughLocked = true
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.42, accuracy: 0.001, "While click-through is ON, independent click-through opacity takes exact effect")
+        state.setClickThroughOpacityPercent(64)
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.64, accuracy: 0.001)
+        XCTAssertEqual(state.save.widgetOpacityPercent, 92)
+        state.save.clickThroughLocked = false
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.92, accuracy: 0.001)
 
-        brain.step(dt: 1.0, now: start.addingTimeInterval(45 * 60 + 5))
-        XCTAssertEqual(state.activeWellnessAlert, .pomodoroCompleted(completedToday: 1, minutes: 45))
-        XCTAssertTrue(state.activeWellnessAlert?.title.contains("45 分钟") == true)
-        XCTAssertEqual(emittedSounds.last, .wellnessChime)
-        state.dismissWellnessAlert()
-        XCTAssertNil(state.activeWellnessAlert)
+        // 2b. Verify DesktopIslandController syncs NSPanel.alphaValue and ignoresMouseEvents independently in both modes!
+        let monitor = GlobalTypingMonitor()
+        let controller = DesktopIslandController(
+            state: state,
+            brain: brain,
+            typingMonitor: monitor,
+            onOpenPopover: {},
+            onQuitApp: {}
+        )
+        XCTAssertFalse(controller.panel.ignoresMouseEvents)
+        XCTAssertEqual(Double(controller.panel.alphaValue), 0.92, accuracy: 0.01)
 
-        // 4. Prominent Sedentary Break banner, snooze & refill acknowledge
-        state.save.restInterval = .thirty
-        brain.handleUserKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: start)
-        state.continuousActiveSeconds = 29 * 60 + 58
-        brain.step(dt: 5.0, now: start.addingTimeInterval(5))
-        XCTAssertEqual(state.activeWellnessAlert, .sedentaryRestDue(minutes: 30))
-        XCTAssertEqual(emittedSounds.last, .wellnessChime)
+        state.setWidgetOpacityPercent(84)
+        XCTAssertEqual(Double(controller.panel.alphaValue), 0.84, accuracy: 0.01)
 
-        state.snoozeSedentaryReminder(minutes: 10)
-        XCTAssertNil(state.activeWellnessAlert)
-        XCTAssertEqual(state.continuousActiveSeconds, 20 * 60, accuracy: 1.0)
+        state.save.clickThroughLocked = true
+        XCTAssertTrue(controller.panel.ignoresMouseEvents)
+        state.setClickThroughOpacityPercent(38)
+        XCTAssertEqual(Double(controller.panel.alphaValue), 0.38, accuracy: 0.01)
+        XCTAssertEqual(state.save.widgetOpacityPercent, 84)
 
-        state.presentWellnessAlert(.sedentaryRestDue(minutes: 30))
-        state.acknowledgeSedentaryBreakAndRefill()
-        XCTAssertNil(state.activeWellnessAlert)
-        XCTAssertEqual(state.continuousActiveSeconds, 0)
-        XCTAssertEqual(state.drinkFillLevel, 1.0, accuracy: 0.001)
+        state.save.clickThroughLocked = false
+        XCTAssertFalse(controller.panel.ignoresMouseEvents)
+        state.setWidgetOpacityPercent(88)
+        XCTAssertEqual(Double(controller.panel.alphaValue), 0.88, accuracy: 0.01)
     }
 
     func testRichWorkGoalSubagentTelemetryAndMultiWorkspaceCarousel() throws {

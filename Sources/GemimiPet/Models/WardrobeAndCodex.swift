@@ -5,69 +5,10 @@ public enum HakimiMood: String, Codable, CaseIterable {
     case happy
     case proud
     case blush
-    case hungry
     case cpuOverheat
     case hiss
     case typing
-    case gardening
     case sleeping
-    case eating
-    case dragged
-    case squished
-}
-
-public enum TypingSoundTheme: String, Codable, CaseIterable, Identifiable {
-    case off
-    case creamyThock
-    case starlightMusicBox
-
-    public var id: String { rawValue }
-
-    public var shortLabel: String {
-        switch self {
-        case .off: return "关闭"
-        case .creamyThock: return "麻将音"
-        case .starlightMusicBox: return "八音盒"
-        }
-    }
-}
-
-public enum FocusDurationOption: Int, Codable, CaseIterable, Identifiable {
-    case fifteen = 15
-    case twentyFive = 25
-    case thirtyFive = 35
-    case fortyFive = 45
-    case sixty = 60
-
-    public var id: Int { rawValue }
-
-    public var label: String {
-        "\(rawValue)分"
-    }
-
-    public var durationSeconds: TimeInterval {
-        TimeInterval(rawValue * 60)
-    }
-}
-
-public enum RestIntervalOption: Int, Codable, CaseIterable, Identifiable {
-    case thirty = 30
-    case fortyFive = 45
-    case sixty = 60
-
-    public var id: Int { rawValue }
-
-    public var label: String {
-        "\(rawValue)分"
-    }
-
-    public func next() -> RestIntervalOption {
-        switch self {
-        case .thirty: return .fortyFive
-        case .fortyFive: return .sixty
-        case .sixty: return .thirty
-        }
-    }
 }
 
 public struct DailyPulseStats: Codable, Equatable {
@@ -75,7 +16,6 @@ public struct DailyPulseStats: Codable, Equatable {
     public var keystrokes: Int
     public var activeFlowSeconds: Double
     public var aiTasksCompleted: Int
-    public var focusSessionsCompleted: Int
     public var gitCommitsToday: Int
 
     public init(
@@ -83,19 +23,17 @@ public struct DailyPulseStats: Codable, Equatable {
         keystrokes: Int = 0,
         activeFlowSeconds: Double = 0,
         aiTasksCompleted: Int = 0,
-        focusSessionsCompleted: Int = 0,
         gitCommitsToday: Int = 0
     ) {
         self.dateKey = dateKey
         self.keystrokes = keystrokes
         self.activeFlowSeconds = activeFlowSeconds
         self.aiTasksCompleted = aiTasksCompleted
-        self.focusSessionsCompleted = focusSessionsCompleted
         self.gitCommitsToday = gitCommitsToday
     }
 
     enum CodingKeys: String, CodingKey {
-        case dateKey, keystrokes, activeFlowSeconds, aiTasksCompleted, focusSessionsCompleted, gitCommitsToday
+        case dateKey, keystrokes, activeFlowSeconds, aiTasksCompleted, gitCommitsToday
     }
 
     public init(from decoder: Decoder) throws {
@@ -104,7 +42,6 @@ public struct DailyPulseStats: Codable, Equatable {
         self.keystrokes = try c.decodeIfPresent(Int.self, forKey: .keystrokes) ?? 0
         self.activeFlowSeconds = try c.decodeIfPresent(Double.self, forKey: .activeFlowSeconds) ?? 0
         self.aiTasksCompleted = try c.decodeIfPresent(Int.self, forKey: .aiTasksCompleted) ?? 0
-        self.focusSessionsCompleted = try c.decodeIfPresent(Int.self, forKey: .focusSessionsCompleted) ?? 0
         self.gitCommitsToday = try c.decodeIfPresent(Int.self, forKey: .gitCommitsToday) ?? 0
     }
 

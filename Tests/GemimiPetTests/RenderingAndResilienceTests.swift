@@ -56,33 +56,7 @@ final class RenderingAndResilienceTests: XCTestCase {
         try Data("{corrupt_json_payload".utf8).write(to: corruptURL)
         let recovered = GameState(saveFileURL: corruptURL, loadExisting: true)
         XCTAssertEqual(recovered.save.inputMode, .both)
-        XCTAssertTrue(recovered.save.restReminderEnabled)
-    }
-
-    func testSoundCallbackRoutingAndMutedPlaybackSafety() {
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("gemimi_audio_\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        let state = GameState(saveFileURL: tempURL, loadExisting: false)
-        let brain = GardenerBrain(state: state)
-        var emittedSounds: [SoundEffectKind] = []
-        state.onSoundEvent = { emittedSounds.append($0) }
-
-        brain.handleKeystrokePulse()
-        XCTAssertEqual(emittedSounds.last, .typePop)
-
-        state.handlePetClickOrPoke()
-        XCTAssertEqual(emittedSounds.last, .purr)
-
-        let synth = CuteSoundSynthesizer()
-        let allEffects: [SoundEffectKind] = [
-            .meow, .purr, .hiss, .coin, .levelUp, .pop, .boing, .squish,
-            .typePop, .typeSpace, .typeEnter, .cozySip, .unlockCard, .agyComplete, .agyAlert
-        ]
-        for fx in allEffects {
-            synth.play(fx, muted: true, typingSoundEnabled: true)
-        }
-        synth.play(.typePop, muted: false, typingSoundEnabled: false)
+        XCTAssertEqual(recovered.save.widgetOpacityPercent, 100)
+        XCTAssertEqual(recovered.save.clickThroughOpacityPercent, 78)
     }
 }
