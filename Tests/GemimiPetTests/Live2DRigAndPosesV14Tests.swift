@@ -166,38 +166,56 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
             XCTAssertEqual(prev.verticalOffset, 0.0, accuracy: 0.001, "\(kind) must end cleanly at 0 verticalOffset")
         }
 
-        // 2. Authentic artist typing: 150ms alternating L -> R stays single-handed; 33ms simultaneous chord stitches both artist hands!
+        // 2. Independent per-hand typing: 150ms alternating L -> R keeps each hand independent; 33ms overlapping L+R presses both hands cleanly!
         let dt: Float = 1.0 / 60.0
         let typeCoord = Live2DPetMetalView.Coordinator()
         typeCoord.receiveDirectKeyTap(hand: .left, intensity: 1.0)
         let leftSnap = typeCoord.advanceRigStateMachine(dt: dt)
         XCTAssertEqual(leftSnap.displayedPose, .tapLeft)
+        XCTAssertEqual(leftSnap.crispPawL, 1.0)
+        XCTAssertEqual(leftSnap.crispPawR, 0.0, "Left press must keep right hand calmly at rest")
         XCTAssertTrue(leftSnap.useDetachedLayerRig)
-        for _ in 0..<8 { _ = typeCoord.advanceRigStateMachine(dt: dt) } // 150ms total
+        for _ in 0..<10 { _ = typeCoord.advanceRigStateMachine(dt: dt) } // 167ms later -> left press finished cleanly!
         typeCoord.receiveDirectKeyTap(hand: .right, intensity: 1.0)
         let altSnap = typeCoord.advanceRigStateMachine(dt: dt)
         XCTAssertEqual(altSnap.displayedPose, .tapRight)
-        XCTAssertFalse(altSnap.isGenuineChord, "150ms alternating taps must stay strictly single-handed")
-        XCTAssertEqual(altSnap.crispPawL, 0.0)
+        XCTAssertFalse(altSnap.isGenuineChord, "167ms alternating taps must stay strictly single-handed")
+        XCTAssertEqual(altSnap.crispPawL, 0.0, "Right press must keep left hand calmly at rest")
         XCTAssertEqual(altSnap.crispPawR, 1.0)
 
-        // Genuine 33ms simultaneous chord
+        // Genuine 33ms overlapping dual-hand chord
         typeCoord.receiveDirectKeyTap(hand: .left, intensity: 1.0)
         _ = typeCoord.advanceRigStateMachine(dt: dt)
         _ = typeCoord.advanceRigStateMachine(dt: dt) // 33ms later
         typeCoord.receiveDirectKeyTap(hand: .right, intensity: 1.0)
         let chordSnap = typeCoord.advanceRigStateMachine(dt: dt)
-        XCTAssertTrue(chordSnap.isGenuineChord, "33ms simultaneous taps must trigger crisp dual-paw artist chord")
+        XCTAssertTrue(chordSnap.isGenuineChord, "33ms overlapping taps must press both artist hands cleanly")
         XCTAssertEqual(chordSnap.crispPawL, 1.0)
         XCTAssertEqual(chordSnap.crispPawR, 1.0)
 
-        // Same-hand rapid repeat triggers clean brief lift frame (`displayedPose == .idle`)
+        // Rapid same-hand repeat triggers clean brief lift frame (`crispPawL == 0`) once press has held >= 95ms, & 30Hz key-repeat stays anti-twitch (<= 7 lifts in 660ms)!
         let liftCoord = Live2DPetMetalView.Coordinator()
         liftCoord.receiveDirectKeyTap(hand: .left, intensity: 1.0)
-        for _ in 0..<7 { _ = liftCoord.advanceRigStateMachine(dt: dt) }
+        for _ in 0..<6 { _ = liftCoord.advanceRigStateMachine(dt: dt) } // 100ms later (hand still pressed, past 95ms floor!)
         liftCoord.receiveDirectKeyTap(hand: .left, intensity: 1.0)
         let liftSnap = liftCoord.advanceRigStateMachine(dt: dt)
-        XCTAssertEqual(liftSnap.displayedPose, .idle, "Rapid same-hand re-tap must show brief clean lift frame")
+        XCTAssertEqual(liftSnap.crispPawL, 0.0, "Rapid same-hand re-tap must show brief clean lift frame")
+
+        let repeatCoord = Live2DPetMetalView.Coordinator()
+        var liftTransitions = 0
+        var prevDown = false
+        for step in 0..<40 { // 667ms at 60Hz, firing key-repeat every 33ms (30Hz!)
+            if step % 2 == 0 {
+                repeatCoord.receiveDirectKeyTap(hand: .left, intensity: 1.0)
+            }
+            let snap = repeatCoord.advanceRigStateMachine(dt: dt)
+            let isDown = (snap.crispPawL > 0.5)
+            if prevDown && !isDown { liftTransitions += 1 }
+            prevDown = isDown
+            XCTAssertEqual(snap.crispPawR, 0.0, "Right hand must stay completely calm during 30Hz left-hand key-repeat")
+        }
+        XCTAssertGreaterThanOrEqual(liftTransitions, 2, "Continuous repeat must still animate rhythmic presses")
+        XCTAssertLessThanOrEqual(liftTransitions, 7, "30Hz key-repeat must be anti-twitch rate-limited (got \(liftTransitions) lifts)")
 
         // 3. 60-120 FPS lock & rapid 4-click stress test at 120Hz (zero ear snaps, smooth transitions)
         let targetFPS = Live2DPetMetalView.Coordinator.resolvedDisplayFPS()
@@ -230,6 +248,8 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
 
         let size = 360
         let idleCG = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle))
+        let tapLCG = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .tapLeft))
+        let tapRCG = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .tapRight))
         let tiltCG = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0.75, headTilt: 0.055))
         let smugCG = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .smugTease, bodyPose: .idle))
         let poutCG = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .pout, bodyPose: .pout))
@@ -260,9 +280,21 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
         }
 
         let bIdle = try rgbaBytes(idleCG)
+        let bTapL = try rgbaBytes(tapLCG)
+        let bTapR = try rgbaBytes(tapRCG)
         let bTilt = try rgbaBytes(tiltCG)
         let bSmug = try rgbaBytes(smugCG)
         let bPout = try rgbaBytes(poutCG)
+
+        // 0. CRITICAL: Pressing Left hand MUST NOT lift or alter Right hand, and pressing Right hand MUST NOT lift or alter Left hand!
+        let rightHandDiffDuringLeftTap = regionDiff(bIdle, bTapL, xRange: 210..<285, yRange: 210..<280)
+        let leftHandDiffDuringRightTap = regionDiff(bIdle, bTapR, xRange: 105..<192, yRange: 225..<295)
+        let leftHandDiffDuringLeftTap  = regionDiff(bIdle, bTapL, xRange: 105..<192, yRange: 225..<295)
+        let rightHandDiffDuringRightTap = regionDiff(bIdle, bTapR, xRange: 210..<285, yRange: 210..<280)
+        XCTAssertLessThan(rightHandDiffDuringLeftTap, 0.25, "Right hand MUST stay calmly on keyboard during left tap (got \(rightHandDiffDuringLeftTap))")
+        XCTAssertLessThan(leftHandDiffDuringRightTap, 0.25, "Left hand MUST stay calmly on keyboard during right tap (got \(leftHandDiffDuringRightTap))")
+        XCTAssertGreaterThan(leftHandDiffDuringLeftTap, 2.0, "Left hand must visibly press down during left tap")
+        XCTAssertGreaterThan(rightHandDiffDuringRightTap, 2.0, "Right hand must visibly press down during right tap")
 
         // 1. Head/eyes show measurable parallax & micro-expression change
         let faceDiffTilt = regionDiff(bIdle, bTilt, xRange: 110..<250, yRange: 120..<210)

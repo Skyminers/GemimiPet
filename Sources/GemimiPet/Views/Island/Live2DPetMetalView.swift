@@ -267,10 +267,11 @@ private struct CharacterUniforms {
     var wisp2Y: Float
     var wisp2Alpha: Float
     var wisp2Kind: Float
-    // v1.4 Multi-Layer 2.5D Live2D Face/Ear Rig & Artist Typing Uniforms
+    // v1.4 Multi-Layer 2.5D Live2D Face/Ear Rig & Independent Left/Right Artist Typing Uniforms
     var headYaw: Float
     var headPitch: Float
-    var chordActive: Float
+    var leftTapActive: Float
+    var rightTapActive: Float
     var useParametricEyeRig: Float
     var upperLidDropL: Float
     var upperLidDropR: Float
@@ -427,10 +428,14 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var cheekWarmthPos: Float = 0.10
         private var emotionHeadLiftPos: Float = 0.0
 
-        // Crisp Single-Pose Artist Typing & Simultaneous Chord Timers (`< 65ms` dual-hand chord detection)
-        private var typingOverridePose: SpriteName?
+        // Independent Per-Hand Artist Typing & Anti-Twitch High-Frequency Cadence Timers
+        private var handPressHoldL: Float = 0
+        private var handPressHoldR: Float = 0
+        private var handLiftGapL: Float = 0
+        private var handLiftGapR: Float = 0
+        private var lastLiftCycleStartL: Float = -10.0
+        private var lastLiftCycleStartR: Float = -10.0
         private var typingHoldRemaining: Float = 0
-        private var sameHandLiftRemaining: Float = 0
         private var displayedPose: SpriteName = .idle
         private var lastTapTimeL: Float = -10.0
         private var lastTapTimeR: Float = -10.0
@@ -649,8 +654,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
         func releaseTapHandImmediately() {
             typingHoldRemaining = 0
-            sameHandLiftRemaining = 0
-            typingOverridePose = nil
+            handPressHoldL = 0
+            handPressHoldR = 0
+            handLiftGapL = 0
+            handLiftGapR = 0
             targetHandLean = 0
         }
 
@@ -904,29 +911,43 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             }
 
             let clampedIntensity = simd_clamp(intensity, 0.65, 1.25)
-            let targetPose: SpriteName = (hand == .left) ? .tapLeft : .tapRight
-
-            if typingOverridePose == targetPose && typingHoldRemaining > 0.04 && typingHoldRemaining < 0.21 {
-                sameHandLiftRemaining = 0.058
-            } else {
-                sameHandLiftRemaining = 0
-            }
-            typingOverridePose = targetPose
-
+            // Keep upper body & head serenely composed during sustained high-frequency flow typing (eliminates head/torso jitter!)
+            let flowCalm: Float = 1.0 - typingGroove * 0.65
             let headroom = max(0.15, 1.0 - pressPosY / 0.0085)
-            pressVelY = min(0.14, pressVelY + 0.10 * clampedIntensity * headroom)
-            ahogeAngleVel = simd_clamp(ahogeAngleVel + (hand == .left ? -1.3 : 1.3) * clampedIntensity, -3.8, 3.8)
+            pressVelY = min(0.11, pressVelY + 0.068 * clampedIntensity * headroom * flowCalm)
+            ahogeAngleVel = simd_clamp(ahogeAngleVel + (hand == .left ? -0.68 : 0.68) * clampedIntensity * flowCalm, -2.6, 2.6)
 
+            // Independent per-hand hold + anti-twitch lift-cycle ceiling (~8Hz smooth rhythmic cadence even under 30Hz key-repeat!)
+            // Also guarantee a fresh press stays visibly down for >= 85ms before any rapid same-hand re-tap triggers a lift pulse!
+            let holdDuration: Float = (typingGroove > 0.35) ? 0.112 : 0.138
             if hand == .left {
-                strikeVelL = min(9.5, strikeVelL + 6.5 * clampedIntensity)
-                targetHandLean = -0.011 * clampedIntensity
+                if handPressHoldL > 0.015 {
+                    if (elapsedTime - lastLiftCycleStartL) >= 0.095 && handLiftGapL <= 0 {
+                        handLiftGapL = 0.046
+                        lastLiftCycleStartL = elapsedTime
+                    }
+                } else {
+                    lastLiftCycleStartL = elapsedTime
+                }
+                handPressHoldL = holdDuration + handLiftGapL
+                strikeVelL = min(8.0, strikeVelL + 5.2 * clampedIntensity)
+                targetHandLean = -0.0045 * clampedIntensity * flowCalm
                 lastTapTimeL = elapsedTime
             } else {
-                strikeVelR = min(9.5, strikeVelR + 6.5 * clampedIntensity)
-                targetHandLean = 0.011 * clampedIntensity
+                if handPressHoldR > 0.015 {
+                    if (elapsedTime - lastLiftCycleStartR) >= 0.095 && handLiftGapR <= 0 {
+                        handLiftGapR = 0.046
+                        lastLiftCycleStartR = elapsedTime
+                    }
+                } else {
+                    lastLiftCycleStartR = elapsedTime
+                }
+                handPressHoldR = holdDuration + handLiftGapR
+                strikeVelR = min(8.0, strikeVelR + 5.2 * clampedIntensity)
+                targetHandLean = 0.0045 * clampedIntensity * flowCalm
                 lastTapTimeR = elapsedTime
             }
-            typingHoldRemaining = 0.26
+            typingHoldRemaining = max(typingHoldRemaining, 0.24)
             keyGlow = min(1.15, max(keyGlow, 0.85 * clampedIntensity))
         }
 
@@ -1044,20 +1065,30 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 view: view
             )
 
-            // 2. Resolve Crisp Zero-Crossfade Original Artist Body Sprite (`idle`, `tapLeft`, `tapRight`, or `pout`)
+            // 2. Resolve Independent Per-Hand Artist Typing State (non-pressing hand stays CALMLY resting on keys — NEVER lifts!)
+            let leftPressed: Bool
+            let rightPressed: Bool
             if committedFace == .pout || baseMoodPose == .pout {
-                typingOverridePose = nil
+                handPressHoldL = 0
+                handPressHoldR = 0
+                handLiftGapL = 0
+                handLiftGapR = 0
                 typingHoldRemaining = 0
-                sameHandLiftRemaining = 0
+                leftPressed = false
+                rightPressed = false
                 displayedPose = .pout
-            } else if sameHandLiftRemaining > 0 {
-                displayedPose = .idle
-            } else if let typingPose = typingOverridePose {
-                displayedPose = typingPose
-            } else if microExpressionRemaining > 0, let micro = microExpressionPose {
-                displayedPose = micro
             } else {
-                displayedPose = baseMoodPose
+                leftPressed = (handPressHoldL > 0 && handLiftGapL <= 0)
+                rightPressed = (handPressHoldR > 0 && handLiftGapR <= 0)
+                if leftPressed && !rightPressed {
+                    displayedPose = .tapLeft
+                } else if rightPressed && !leftPressed {
+                    displayedPose = .tapRight
+                } else if microExpressionRemaining > 0, let micro = microExpressionPose {
+                    displayedPose = micro
+                } else {
+                    displayedPose = baseMoodPose
+                }
             }
 
             // Detached Pass 2 cat ears & ahoge stay 100% LIVE at 60-120 FPS on EVERY sprite (`idle`, `tapLeft`, `tapRight`, chord, AND `pout`!)
@@ -1118,9 +1149,9 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
             let isLiveBaseBody = (displayedPose != .pout)
             let faceOverlayActive: Float = (isLiveBaseBody && committedFace != .neutral && committedFace.spriteName != .idle) ? 1.0 : 0.0
-            let isGenuineChord = isLiveBaseBody && sameHandLiftRemaining <= 0 && abs(lastTapTimeL - lastTapTimeR) <= 0.065 && typingHoldRemaining > 0.04
-            let crispPawL: Float = (isLiveBaseBody && sameHandLiftRemaining <= 0 && (displayedPose == .tapLeft || isGenuineChord)) ? 1.0 : 0.0
-            let crispPawR: Float = (isLiveBaseBody && sameHandLiftRemaining <= 0 && (displayedPose == .tapRight || isGenuineChord)) ? 1.0 : 0.0
+            let isGenuineChord = isLiveBaseBody && leftPressed && rightPressed
+            let crispPawL: Float = (isLiveBaseBody && leftPressed) ? 1.0 : 0.0
+            let crispPawR: Float = (isLiveBaseBody && rightPressed) ? 1.0 : 0.0
 
             return FrameRigResolution(
                 breathLift: breathLift,
@@ -1182,18 +1213,16 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             let tapLeftTex = (useDetachedLayerRig ? earStrippedTextures[.tapLeft] : nil) ?? textures[.tapLeft] ?? fallbackMainTex
             let tapRightTex = (useDetachedLayerRig ? earStrippedTextures[.tapRight] : nil) ?? textures[.tapRight] ?? fallbackMainTex
 
-            // Authentic Original Artist Body Sprite (100% solid opaque, ear-stripped when Pass 2 detached ears are active!)
+            // Authentic Original Artist Base Sprite (`idle` with ears stripped when typing, `pout` when pouting):
+            // Left/right halves independently sample `tapLeftTex` / `tapRightTex` ONLY when that hand is pressing — opposite hand stays calmly resting on keys!
+            let isPoutBody = (displayedPose == .pout)
             let mainTex: MTLTexture
-            if useDetachedLayerRig {
-                if displayedPose == .idle, let bodyNoEarsTex = layerTextures[.bodyNoEars] {
-                    mainTex = bodyNoEarsTex
-                } else if let stripped = earStrippedTextures[displayedPose] {
-                    mainTex = stripped
-                } else {
-                    mainTex = fallbackMainTex
-                }
+            if isPoutBody {
+                mainTex = (useDetachedLayerRig ? earStrippedTextures[.pout] : nil) ?? textures[.pout] ?? fallbackMainTex
+            } else if useDetachedLayerRig, let bodyNoEarsTex = layerTextures[.bodyNoEars] {
+                mainTex = bodyNoEarsTex
             } else {
-                mainTex = fallbackMainTex
+                mainTex = textures[.idle] ?? fallbackMainTex
             }
 
             // PASS 1 (Back Layer): Constant-Length 18-Bone Skeletal Cat Tail Ribbon
@@ -1324,7 +1353,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 wisp2Kind: Float(w2?.kind.rawValue ?? 0),
                 headYaw: headYawPos,
                 headPitch: headPitchPos,
-                chordActive: frame.isGenuineChord ? 1.0 : 0.0,
+                leftTapActive: frame.crispPawL,
+                rightTapActive: frame.crispPawR,
                 useParametricEyeRig: canUseParametricEyes,
                 upperLidDropL: rigUpperLidL,
                 upperLidDropR: rigUpperLidR,
@@ -1416,8 +1446,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         ) -> Float {
             elapsedTime += dt
 
-            if sameHandLiftRemaining > 0 {
-                sameHandLiftRemaining = max(0, sameHandLiftRemaining - dt)
+            if handLiftGapL > 0 {
+                handLiftGapL = max(0, handLiftGapL - dt)
+            }
+            if handLiftGapR > 0 {
+                handLiftGapR = max(0, handLiftGapR - dt)
+            }
+            if handPressHoldL > 0 {
+                handPressHoldL = max(0, handPressHoldL - dt)
+            }
+            if handPressHoldR > 0 {
+                handPressHoldR = max(0, handPressHoldR - dt)
+            }
+            if handPressHoldL <= 0 && handPressHoldR <= 0 {
+                targetHandLean *= exp(-dt * 12.0)
             }
             if microExpressionRemaining > 0 {
                 microExpressionRemaining = max(0, microExpressionRemaining - dt)
@@ -1449,7 +1491,6 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 typingGroove = min(1.0, typingGroove + dt * 2.2)
                 if typingHoldRemaining <= 0 {
                     typingHoldRemaining = 0
-                    typingOverridePose = nil
                     targetHandLean = 0
                 }
             } else {
@@ -2172,17 +2213,14 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             let tapLeftTex = (useDetached ? earStrippedTextures[.tapLeft] : nil) ?? textures[.tapLeft] ?? fallbackMainTex
             let tapRightTex = (useDetached ? earStrippedTextures[.tapRight] : nil) ?? textures[.tapRight] ?? fallbackMainTex
 
+            let isPoutBody = (effPose == .pout)
             let mainTex: MTLTexture
-            if useDetached {
-                if effPose == .idle, let bodyTex = layerTextures[.bodyNoEars] {
-                    mainTex = bodyTex
-                } else if let stripped = earStrippedTextures[effPose] {
-                    mainTex = stripped
-                } else {
-                    mainTex = textures[effPose] ?? fallbackMainTex
-                }
+            if isPoutBody {
+                mainTex = (useDetached ? earStrippedTextures[.pout] : nil) ?? textures[.pout] ?? fallbackMainTex
+            } else if useDetached, let bodyTex = layerTextures[.bodyNoEars] {
+                mainTex = bodyTex
             } else {
-                mainTex = textures[effPose] ?? fallbackMainTex
+                mainTex = textures[.idle] ?? fallbackMainTex
             }
 
             // Pass 1: Tail
@@ -2289,7 +2327,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 wisp2X: 0, wisp2Y: 0, wisp2Alpha: 0, wisp2Kind: 0,
                 headYaw: headYaw,
                 headPitch: headPitch,
-                chordActive: (isLiveBaseBody && chordActive) ? 1.0 : 0.0,
+                leftTapActive: (isLiveBaseBody && (effPose == .tapLeft || chordActive)) ? 1.0 : 0.0,
+                rightTapActive: (isLiveBaseBody && (effPose == .tapRight || chordActive)) ? 1.0 : 0.0,
                 useParametricEyeRig: canParametric,
                 upperLidDropL: rig.upperLidDropL,
                 upperLidDropR: rig.upperLidDropR,
@@ -2496,7 +2535,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float wisp2Kind;
             float headYaw;
             float headPitch;
-            float chordActive;
+            float leftTapActive;
+            float rightTapActive;
             float useParametricEyeRig;
             float upperLidDropL;
             float upperLidDropR;
@@ -2725,10 +2765,14 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 ? sampleUV
                 : (sampleUV - float2(u.lookX * 0.0038, u.lookY * 0.0028) * irisMask);
 
-            // 5. Authentic Artist Body & Hands Sample (100% solid opaque — ZERO crossfade! Dual-hand chord stitches `tapLeft` | `tapRight` at exact 1px-diff column `0.555`!)
-            float4 baseCol = (u.chordActive > 0.5)
-                ? ((gazeUV.x < 0.555) ? tapLeftTex.sample(samp, gazeUV) : tapRightTex.sample(samp, gazeUV))
-                : mainTex.sample(samp, gazeUV);
+            // 5. Independent Left/Right Authentic Artist Hands (100% solid opaque, ZERO crossfade, ZERO opposite-hand fly-up!)
+            //    Split `0.553` (`x=354px`) sits dead-center inside a 28-64px zero-diff gap between the two hands!
+            float4 baseCol;
+            if (gazeUV.x < 0.553) {
+                baseCol = (u.leftTapActive > 0.5) ? tapLeftTex.sample(samp, gazeUV) : mainTex.sample(samp, gazeUV);
+            } else {
+                baseCol = (u.rightTapActive > 0.5) ? tapRightTex.sample(samp, gazeUV) : mainTex.sample(samp, gazeUV);
+            }
 
             // 7. True Parametric Live2D Face Rig: Hair-Free Eyebrows, Clipped Wide-Range Irises, Studio Tapered Eyelids & Smirk Mouth!
             if (baseCol.a > 0.01 && (u.faceOverlayActive > 0.5 || u.useParametricEyeRig > 0.5 || u.eyeScaleL < 0.995 || u.eyeScaleR < 0.995 || abs(u.mouthScaleY - 1.0) > 0.015)) {
