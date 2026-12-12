@@ -658,7 +658,7 @@ public final class GameState: ObservableObject {
     public func handleCrownPetStroke(now: Date = Date()) {
         isCozyDozing = false
         live2dBridge.triggerEarFlutter(.both)
-        live2dBridge.flashExpression(.happySmile, duration: 2.6)
+        live2dBridge.flashExpression(Bool.random() ? .gentleSmile : .happySmile, duration: 2.6)
         popups.append(FloatingPopup(style: .heart, x: 0.52, y: 0.22, createdAt: now))
     }
 
@@ -888,13 +888,14 @@ public final class GameState: ObservableObject {
                 live2dBridge.flashExpression(.playfulWink, duration: 2.8)
             } else {
                 let targetMood: HakimiMood = Bool.random() ? .happy : .proud
+                let gentleFace: FacialExpression = Bool.random() ? .gentleSmile : .happySmile
                 say(DialogueBank.randomLine(for: targetMood), mood: nil, duration: 3.0)
-                explicitExpressionLock = (.happySmile, now.addingTimeInterval(2.6))
+                explicitExpressionLock = (gentleFace, now.addingTimeInterval(2.6))
                 moodOverrideUntil = now.addingTimeInterval(2.6)
                 currentMood = targetMood
-                activeExpression = .happySmile
-                live2dBridge.setContextExpression(.happySmile)
-                live2dBridge.flashExpression(.happySmile, duration: 2.6)
+                activeExpression = gentleFace
+                live2dBridge.setContextExpression(gentleFace)
+                live2dBridge.flashExpression(gentleFace, duration: 2.6)
             }
         }
     }

@@ -474,9 +474,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var lastFrameTimestamp: CFTimeInterval = CACurrentMediaTime()
         private var elapsedTime: Float = 0
 
-        // Autonomous Idle Soul (serene, low-distraction desk companion presence!)
+        // Autonomous Idle Soul (serene, low-distraction desk companion presence + rich natural daily expressions!)
         private var idleSoulMood: IdleSoulMood = .cursorFollow
-        private var idleSoulCountdown: Float = 22.0
+        private var idleSoulCountdown: Float = 18.0
+        private var nextDailyExprCountdown: Float = 14.0
         private var prevMouseLocation: NSPoint = NSEvent.mouseLocation
         private var timeSinceMouseMoved: Float = 0
 
@@ -1534,8 +1535,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     if signatureBeatStage == 0 {
                         signatureBeatStage = 1
                         receiveEarFlutter(.both)
-                        // Use hands-on-keyboard `.halfLidded` focus glare instead of cheek-teleporting `.pout` during terminal alert!
-                        receiveFlashExpression(.halfLidded, duration: 1.65)
+                        // Adorable wide-eyed startle on terminal alert!
+                        receiveFlashExpression(.softSurprised, duration: 1.55)
                     }
                 case .holoVictoryCheer:
                     if signatureBeatStage == 0 {
@@ -1548,19 +1549,25 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                         receiveFlashExpression(.starryAwe, duration: 1.5)
                     }
                 case .drinkRefillSavor:
-                    if signatureBeatStage == 0 && u >= 0.30 {
+                    if signatureBeatStage == 0 && u >= 0.05 {
                         signatureBeatStage = 1
-                        receiveFlashExpression(.cozyPeace, duration: 0.95)
-                    } else if signatureBeatStage == 1 && u >= 0.78 {
+                        receiveFlashExpression(.tastyLick, duration: 0.72)
+                    } else if signatureBeatStage == 1 && u >= 0.36 {
                         signatureBeatStage = 2
-                        receiveFlashExpression(.happySmile, duration: 1.5)
+                        receiveFlashExpression(.cozyPeace, duration: 0.85)
+                    } else if signatureBeatStage == 2 && u >= 0.78 {
+                        signatureBeatStage = 3
+                        receiveFlashExpression(.gentleSmile, duration: 1.8)
                         receiveEarFlutter(.both)
                     }
                 case .dropReceivedInspect:
                     if signatureBeatStage == 0 && u >= 0.04 {
                         signatureBeatStage = 1
                         receiveEarFlutter(.both)
-                        receiveFlashExpression(.curiousFocus, duration: 2.0)
+                        receiveFlashExpression(.softSurprised, duration: 0.95)
+                    } else if signatureBeatStage == 1 && u >= 0.42 {
+                        signatureBeatStage = 2
+                        receiveFlashExpression(.curiousPonder, duration: 1.45)
                     }
                 case .dropMagicPurify:
                     if signatureBeatStage == 0 && u >= 0.05 {
@@ -1607,7 +1614,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     } else if signatureBeatStage == 2 && u >= 0.25 {
                         signatureBeatStage = 3
                         receiveEarFlutter(.both)
-                        receiveFlashExpression(.starryAwe, duration: 1.15)
+                        receiveFlashExpression(.softSurprised, duration: 0.90)
                         ahogeWhipVelY = min(0.15, ahogeWhipVelY + 0.10)
                     } else if signatureBeatStage == 3 && u >= 0.68 {
                         signatureBeatStage = 4
@@ -1643,9 +1650,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                         }
                     }
                     if musicBarCounter == 6 && flashExpressionRemaining <= 0 && idleMicroExpressionRemaining <= 0 {
-                        // Every 2 bars: blissful happy squint vibing to the music!
-                        idleMicroExpression = Bool.random() ? .happySmile : .cozyPeace
-                        idleMicroExpressionRemaining = 1.65
+                        // Every 2 bars: warm happy groove expression!
+                        let musicFaces: [FacialExpression] = [.gentleSmile, .happySmile, .cozyPeace, .playfulWink]
+                        idleMicroExpression = musicFaces.randomElement() ?? .gentleSmile
+                        idleMicroExpressionRemaining = 2.0
                     }
                 }
             }
@@ -1742,23 +1750,55 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 timeSinceMouseMoved += dt
             }
 
-            // Serene Autonomous Idle Soul: mostly settled & still so she never competes for peripheral attention!
-            if aiMode == .none && typingGroove < 0.05 {
+            // Serene Autonomous Idle Soul + Natural Everyday Daily Expression Variety (calm & cozy, never distracting!)
+            if aiMode == .none && typingGroove < 0.05 && displayedPose != .pout && contextExpression == .neutral {
                 idleSoulCountdown -= dt
                 if idleSoulCountdown <= 0 {
                     let roll = Float.random(in: 0...1)
-                    if roll < 0.72 {
+                    if roll < 0.56 {
                         idleSoulMood = .cursorFollow
-                        idleSoulCountdown = Float.random(in: 22.0...36.0)
-                    } else if roll < 0.88 {
+                        idleSoulCountdown = Float.random(in: 18.0...30.0)
+                    } else if roll < 0.78 {
                         idleSoulMood = .gazeAtWarmMug
-                        idleSoulCountdown = Float.random(in: 6.5...9.5)
-                    } else if roll < 0.94 {
+                        idleSoulCountdown = Float.random(in: 6.0...8.5)
+                        if flashExpressionRemaining <= 0 {
+                            idleMicroExpression = (Float.random(in: 0...1) < 0.65) ? .tastyLick : .gentleSmile
+                            idleMicroExpressionRemaining = Float.random(in: 4.8...6.8)
+                        }
+                    } else if roll < 0.89 {
                         idleSoulMood = .softLeftDaydream
-                        idleSoulCountdown = Float.random(in: 6.0...9.0)
+                        idleSoulCountdown = Float.random(in: 5.5...8.0)
+                        if flashExpressionRemaining <= 0 {
+                            if nightAmbientPos > 0.45 && Float.random(in: 0...1) < 0.45 {
+                                idleMicroExpression = .sleepyYawn
+                            } else {
+                                idleMicroExpression = (Float.random(in: 0...1) < 0.62) ? .curiousPonder : .gentleSmile
+                            }
+                            idleMicroExpressionRemaining = Float.random(in: 4.5...6.4)
+                        }
                     } else {
                         idleSoulMood = .softRightDaydream
-                        idleSoulCountdown = Float.random(in: 6.0...9.0)
+                        idleSoulCountdown = Float.random(in: 5.5...8.0)
+                        if flashExpressionRemaining <= 0 {
+                            let pool: [FacialExpression] = (nightAmbientPos > 0.45)
+                                ? [.sleepyYawn, .gentleSmile, .curiousPonder]
+                                : [.curiousPonder, .gentleSmile, .tastyLick]
+                            idleMicroExpression = pool.randomElement() ?? .gentleSmile
+                            idleMicroExpressionRemaining = Float.random(in: 4.5...6.4)
+                        }
+                    }
+                }
+
+                // Gentle everyday expression cadence even while quietly looking forward (`18–30s` apart, soft `4.2–6.2s` hold)
+                if flashExpressionRemaining <= 0 && idleMicroExpressionRemaining <= 0 {
+                    nextDailyExprCountdown -= dt
+                    if nextDailyExprCountdown <= 0 {
+                        nextDailyExprCountdown = Float.random(in: 18.0...30.0)
+                        let dailyPool: [FacialExpression] = (nightAmbientPos > 0.45)
+                            ? [.gentleSmile, .sleepyYawn, .sleepyYawn, .curiousPonder, .cozyPeace]
+                            : [.gentleSmile, .gentleSmile, .curiousPonder, .tastyLick, .playfulWink, .happySmile]
+                        idleMicroExpression = dailyPool.randomElement() ?? .gentleSmile
+                        idleMicroExpressionRemaining = Float.random(in: 4.2...6.2)
                     }
                 }
             }
@@ -2232,6 +2272,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tailVerts.count)
 
             let rig = expression.rigParameters
+            let proofBreath: Float = (time == 0.0) ? 0.0 : 0.0010
             // Pass 2: Detached Ears & Ahoge
             if useDetached,
                let partPipeline = detachedPartPipeline,
@@ -2244,7 +2285,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 var earLU = DetachedPartUniforms(
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headTilt,
-                    bodyVertOffset: 0.0,
+                    bodyVertOffset: -proofBreath,
                     partPivotX: 0.320, partPivotY: 0.245,
                     partAngle: earTiltL ?? (rig.earAngleBiasL + headYaw * 0.032),
                     parallaxX: headYaw * 0.0045,
@@ -2259,7 +2300,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 var earRU = DetachedPartUniforms(
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headTilt,
-                    bodyVertOffset: 0.0,
+                    bodyVertOffset: -proofBreath,
                     partPivotX: 0.665, partPivotY: 0.215,
                     partAngle: earTiltR ?? (rig.earAngleBiasR + headYaw * 0.032),
                     parallaxX: headYaw * 0.0045,
@@ -2274,7 +2315,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 var ahogeU = DetachedPartUniforms(
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headTilt,
-                    bodyVertOffset: 0.0,
+                    bodyVertOffset: -proofBreath,
                     partPivotX: 0.495, partPivotY: 0.145,
                     partAngle: -headYaw * 0.08,
                     parallaxX: headYaw * 0.0050,
@@ -2295,7 +2336,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 time: time,
                 headTiltAngle: headTilt,
                 bodyPressY: 0.0,
-                shoulderBreathY: 0.0010,
+                shoulderBreathY: proofBreath,
                 ahogeWhipY: 0.0,
                 lookX: look.x,
                 lookY: look.y,
@@ -2789,8 +2830,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     float4 activeFaceCol = (u.faceOverlayActive > 0.5) ? faceTex.sample(samp, gazeUV) : baseCol;
                     float4 faceRigMask = rigMasksTex.sample(samp, sampleUV);
 
-                    // 7a. Hair-Free Real-Artist Eyebrow Smooth UV Warp (`R` channel strictly at `y <= 0.408`, ZERO fake lines or double brows!)
-                    if (u.useParametricEyeRig > 0.5 && sampleUV.y <= 0.408) {
+                    // 7a. Hair-Free Real-Artist Eyebrow Smooth UV Warp (`R` channel strictly at `y <= 0.403`, ZERO fake lines or double brows!)
+                    if (u.useParametricEyeRig > 0.5 && sampleUV.y <= 0.403) {
                         float browMask = faceRigMask.r;
                         if (browMask > 0.05) {
                             bool isLeftBrow = (sampleUV.x < 0.52);
@@ -2801,7 +2842,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                                 float tiltSign = isLeftBrow ? 1.0 : -1.0;
                                 float shiftV = clamp(bLift * 0.0044 - bTilt * tiltSign * (sampleUV.x - bCX) * 0.068, -0.0052, 0.0052);
                                 float2 warpedBrowUV = float2(sampleUV.x, sampleUV.y + shiftV);
-                                float warpedMask = (warpedBrowUV.y <= 0.404) ? rigMasksTex.sample(samp, warpedBrowUV).r : 0.0;
+                                float warpedMask = (warpedBrowUV.y <= 0.401) ? rigMasksTex.sample(samp, warpedBrowUV).r : 0.0;
                                 if (warpedMask > 0.35) {
                                     float bFill = smoothstep(0.08, 0.55, browMask) * smoothstep(0.35, 0.72, warpedMask);
                                     float3 shiftedBrow = mainTex.sample(samp, warpedBrowUV).rgb;
@@ -2811,12 +2852,12 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                         }
                     }
 
-                    // 7b. Exact-Original-Color Clipped Irises (`R` channel at `y > 0.415`) — ZERO white fog washout, ZERO double lid shadow!
-                    if (u.useParametricEyeRig > 0.5 && sampleUV.y > 0.415) {
+                    // 7b. Exact-Original-Color Clipped Irises (`R` channel at `y > 0.406`) — ZERO white fog washout, ZERO double lid shadow!
+                    if (u.useParametricEyeRig > 0.5 && sampleUV.y > 0.406) {
                         float eyeAp = faceRigMask.r;
                         if (eyeAp > 0.02) {
                             bool isL = (sampleUV.x < 0.52);
-                            float2 irisCenter = isL ? float2(0.439, 0.461) : float2(0.608, 0.456);
+                            float2 irisCenter = isL ? float2(0.439, 0.461) : float2(0.613, 0.453);
                             float3 scleraRGB = scleraTex.sample(samp, sampleUV).rgb;
 
                             // Natural anatomically bounded gaze shift (`±0.0105 X / ±0.0068 Y`) + gentle pupil scale!
@@ -2891,18 +2932,18 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                                 float outerCoord = isLeft ? -nx : nx;
                                 float slantDir = isLeft ? 1.0 : -1.0;
 
-                                float openTopY = (isLeft ? 0.440 : 0.433) + 0.0055 * min(1.3, nx * nx);
-                                float eyeH = isLeft ? 0.049 : 0.048;
+                                float openTopY = (isLeft ? 0.434 : 0.422) + 0.0085 * min(1.3, nx * nx);
+                                float eyeH = isLeft ? 0.060 : 0.064;
                                 // Smile closing curves the lash gently UP into a joyful `^` arch; neutral/nap closing relaxes smoothly into `◡`!
                                 float archShape = smilePlane
                                     ? (-effUDrop * 0.0085 * (1.0 - min(1.0, nx * nx)))
                                     : (effUDrop * 0.0068 * (1.0 - min(1.0, nx * nx)));
                                 float wingRelax = effUDrop * (smilePlane ? -0.0018 : 0.0042) * smoothstep(0.40, 1.15, outerCoord);
                                 float slantDelta = slant * slantDir * (sampleUV.x - eyeCX) * 0.12 * (1.0 - blinkCloseAmt * 0.75);
-                                float dropV = effUDrop * eyeH * (smilePlane ? 0.72 : 0.86) + archShape + wingRelax + slantDelta;
+                                float dropV = effUDrop * eyeH * (smilePlane ? 0.72 : 0.84) + archShape + wingRelax + slantDelta;
                                 float lidCutV = openTopY + dropV;
-                                float effLowerLift = max(lLift, smilePlane ? (effUDrop * 0.48) : (effUDrop * 0.16));
-                                float lowerEdge = (isLeft ? 0.489 : 0.482) - effLowerLift * eyeH * 0.45;
+                                float effLowerLift = max(lLift, smilePlane ? (effUDrop * 0.44) : (effUDrop * 0.14));
+                                float lowerEdge = (isLeft ? 0.497 : 0.489) - effLowerLift * eyeH * 0.42;
 
                                 // Layer 0: Clean healed artist eyelid skin & exact side-hair behind outer lash wings
                                 float3 composed = eyelidSkinTex.sample(samp, sampleUV).rgb;
@@ -2913,7 +2954,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                                 float eyeReveal = belowCut * aboveLower * (1.0 - smoothstep(0.88, 0.96, effUDrop));
                                 if (eyeReveal > 0.005) {
                                     float3 eyeCol = activeFaceCol.rgb;
-                                    if (faceRigMask.r > 0.05 && sampleUV.y > 0.415) {
+                                    if (faceRigMask.r > 0.05 && sampleUV.y > 0.406) {
                                         float castS = smoothstep(lidCutV + 0.015, lidCutV + 0.001, sampleUV.y)
                                                     * smoothstep(1.05, 0.72, abs(nx)) * min(1.0, effUDrop * 2.0);
                                         eyeCol *= float3(1.0 - castS * 0.22, 1.0 - castS * 0.24, 1.0 - castS * 0.20);

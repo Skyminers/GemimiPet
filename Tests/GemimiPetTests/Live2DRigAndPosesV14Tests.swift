@@ -17,7 +17,7 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
     }
 
     func testAllNineLive2DLayersElevenSpritesAndThreePassMetalPipelineCompileCleanly() {
-        XCTAssertEqual(SpriteName.allCases.count, 11)
+        XCTAssertEqual(SpriteName.allCases.count, 16)
         for sprite in SpriteName.allCases {
             XCTAssertNotNil(SpriteCatalog.image(for: sprite), "Sprite \(sprite.rawValue) must load from Resources")
         }
@@ -34,7 +34,7 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
     }
 
     func testParametricMicroExpressionsAsymmetricSmugHalfLiddedAndDrowsyFight() {
-        XCTAssertEqual(FacialExpression.allCases.count, 11)
+        XCTAssertEqual(FacialExpression.allCases.count, 16)
 
         let smug = FacialExpression.smugTease.rigParameters
         XCTAssertGreaterThan(smug.browLiftR, 0.5, "得意挑眉 must raise right eyebrow noticeably")
@@ -372,6 +372,139 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
             if exprImgs.count == 6 {
                 try saveStrip(exprImgs, cols: 6, path: "\(scratchDir)/metal_planA_expressions_and_blink_6frame.png")
             }
+
+            // Sheet 3: 5 Brand-New Everyday Soft Expressions (`Gentle Smile | Curious Ponder | Sleepy Yawn | Tasty Lick | Soft Surprised`)
+            let dailyFaces: [FacialExpression] = [.gentleSmile, .curiousPonder, .sleepyYawn, .tastyLick, .softSurprised]
+            var dailyImgs: [CGImage] = []
+            for expr in dailyFaces {
+                if let img = coord.renderOffscreenProofCGImage(size: 360, expression: expr, bodyPose: .idle) {
+                    dailyImgs.append(img)
+                }
+            }
+            if dailyImgs.count == 5 {
+                try saveStrip(dailyImgs, cols: 5, path: "\(scratchDir)/metal_daily_5_new_expressions_5frame.png")
+            }
+        }
+    }
+
+    func testEarRootsHaveZeroWhiteGapAtRestAndExtremeTiltsOnWhiteAndDarkBackgrounds() throws {
+        let coord = Live2DPetMetalView.Coordinator()
+        guard coord.device != nil else { return }
+
+        let size = 640
+        let whiteBG = MTLClearColorMake(1.0, 1.0, 1.0, 1.0)
+        let darkBG  = MTLClearColorMake(0.08, 0.09, 0.14, 1.0)
+
+        func rgbaBytes(_ cg: CGImage) throws -> [UInt8] {
+            var buf = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &buf, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: cg.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            return buf
+        }
+
+        // 1. Render real 3-pass Metal GPU frames at native 640px on PURE WHITE and DARK backgrounds
+        let restWhite   = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0, headPitch: 0, headTilt: 0, time: 0.0, earTiltL: 0, earTiltR: 0, bgColor: whiteBG))
+        let restDark    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0, headPitch: 0, headTilt: 0, time: 0.0, earTiltL: 0, earTiltR: 0, bgColor: darkBG))
+        let droopWhite  = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0, headPitch: 0, headTilt: 0, earTiltL: -0.26, earTiltR: 0.26, bgColor: whiteBG))
+        let droopDark   = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0, headPitch: 0, headTilt: 0, earTiltL: -0.26, earTiltR: 0.26, bgColor: darkBG))
+        let perkWhite   = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0, headPitch: 0, headTilt: 0, earTiltL: 0.26, earTiltR: -0.26, bgColor: whiteBG))
+        let perkDark    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0, headPitch: 0, headTilt: 0, earTiltL: 0.26, earTiltR: -0.26, bgColor: darkBG))
+        let yawWhite    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, headYaw: 0.85, headPitch: 0.40, headTilt: 0.055, earTiltL: -0.20, earTiltR: 0.20, bgColor: whiteBG))
+        let tapLWhite   = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .tapLeft, headYaw: 0, headPitch: 0, headTilt: 0, earTiltL: -0.22, earTiltR: 0.22, bgColor: whiteBG))
+        let poutWhite   = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .pout, bodyPose: .pout, headYaw: 0, headPitch: 0, headTilt: 0, earTiltL: -0.22, earTiltR: 0.22, bgColor: whiteBG))
+
+        let bRestW  = try rgbaBytes(restWhite)
+        let bDroopW = try rgbaBytes(droopWhite)
+        let bDroopD = try rgbaBytes(droopDark)
+        let bPerkW  = try rgbaBytes(perkWhite)
+        let bPerkD  = try rgbaBytes(perkDark)
+
+        // 2. Compare rest Metal GPU frame against pristine artist `hakimi_idle.png` composited over pure white across the full ear-root/crown band (`x=140..495, y=70..185`)
+        let masterImg = try XCTUnwrap(SpriteCatalog.image(for: .idle))
+        let masterCG = try XCTUnwrap(masterImg.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        var bMasterW = [UInt8](repeating: 0, count: size * size * 4)
+        let mCtx = try XCTUnwrap(CGContext(
+            data: &bMasterW, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        mCtx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        mCtx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        mCtx.draw(masterCG, in: CGRect(x: 0, y: 0, width: size, height: size))
+
+        var crownSumDiff = 0.0
+        var crownCount = 0.0
+        var glaringWhiteNotchPixels = 0
+        for y in 70..<185 {
+            for x in 140..<495 {
+                let i = (y * size + x) * 4
+                let dr = abs(Int(bRestW[i]) - Int(bMasterW[i]))
+                let dg = abs(Int(bRestW[i + 1]) - Int(bMasterW[i + 1]))
+                let db = abs(Int(bRestW[i + 2]) - Int(bMasterW[i + 2]))
+                crownSumDiff += Double(dr + dg + db)
+                crownCount += 3.0
+                let restLum = (Int(bRestW[i]) + Int(bRestW[i + 1]) + Int(bRestW[i + 2])) / 3
+                let masterLum = (Int(bMasterW[i]) + Int(bMasterW[i + 1]) + Int(bMasterW[i + 2])) / 3
+                if restLum - masterLum > 55 {
+                    glaringWhiteNotchPixels += 1
+                }
+            }
+        }
+        let meanCrownDiff = crownSumDiff / max(1.0, crownCount)
+        XCTAssertLessThan(meanCrownDiff, 2.5, "Rest Metal GPU ear/crown composite must match master hakimi_idle.png cleanly (meanDiff=\(meanCrownDiff))")
+        XCTAssertLessThan(glaringWhiteNotchPixels, 20, "Rest Metal GPU ear roots must have ZERO white artifact patches (found \(glaringWhiteNotchPixels))")
+
+        // 3. Verify ZERO background bleed-through (white-vs-dark diff > 45) inside BOTH ear-root attachment junctions even at EXTREME ±0.26 rad tilt!
+        func countBleedPixels(_ whiteBuf: [UInt8], _ darkBuf: [UInt8], xRange: Range<Int>, yRange: Range<Int>) -> Int {
+            var count = 0
+            for y in yRange {
+                for x in xRange {
+                    let i = (y * size + x) * 4
+                    let lumW = (Int(whiteBuf[i]) + Int(whiteBuf[i + 1]) + Int(whiteBuf[i + 2])) / 3
+                    let lumD = (Int(darkBuf[i]) + Int(darkBuf[i + 1]) + Int(darkBuf[i + 2])) / 3
+                    if lumW - lumD > 45 { count += 1 }
+                }
+            }
+            return count
+        }
+
+        // Left & right inner ear-root junction cores (strictly inside head-crown-to-ear contact band)
+        let droopLeftRootBleed  = countBleedPixels(bDroopW, bDroopD, xRange: 225..<255, yRange: 96..<128)
+        let droopRightRootBleed = countBleedPixels(bDroopW, bDroopD, xRange: 376..<406, yRange: 92..<124)
+        let perkLeftOuterBleed  = countBleedPixels(bPerkW, bPerkD, xRange: 162..<190, yRange: 174..<196)
+        let perkRightOuterBleed = countBleedPixels(bPerkW, bPerkD, xRange: 446..<468, yRange: 156..<174)
+
+        XCTAssertEqual(droopLeftRootBleed, 0, "Left ear inner root must stay 100% sealed (ZERO white gap) under -0.26 rad airplane droop")
+        XCTAssertEqual(droopRightRootBleed, 0, "Right ear inner root must stay 100% sealed (ZERO white gap) under +0.26 rad airplane droop")
+        XCTAssertEqual(perkLeftOuterBleed, 0, "Left ear outer root must stay 100% sealed under +0.26 rad inward perk")
+        XCTAssertEqual(perkRightOuterBleed, 0, "Right ear outer root must stay 100% sealed under -0.26 rad inward perk")
+
+        // 4. Emit zoomed 6-panel real Metal GPU proof sheet when `GEMIMI_DUMP_GPU_PROOFS=1`
+        if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
+            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let cropRect = CGRect(x: 105, y: 15, width: 430, height: 225)
+            let frames = [restWhite, restDark, droopWhite, perkWhite, yawWhite, poutWhite]
+            let cw = 430, ch = 225, cols = 2, rows = 3
+            let sCtx = try XCTUnwrap(CGContext(
+                data: nil, width: cw * cols, height: ch * rows, bitsPerComponent: 8, bytesPerRow: cw * cols * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            for (idx, cg) in frames.enumerated() {
+                if let cropped = cg.cropping(to: cropRect) {
+                    let col = idx % cols
+                    let row = rows - 1 - (idx / cols)
+                    sCtx.draw(cropped, in: CGRect(x: col * cw, y: row * ch, width: cw, height: ch))
+                }
+            }
+            let outCG = try XCTUnwrap(sCtx.makeImage())
+            let rep = NSBitmapImageRep(cgImage: outCG)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(
+                to: URL(fileURLWithPath: "\(scratchDir)/metal_ear_root_spotless_proof_6frame.png")
+            )
+            // Also keep tapLeft verified silently in scope
+            XCTAssertEqual(tapLWhite.width, size)
         }
     }
 }

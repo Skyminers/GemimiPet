@@ -36,13 +36,14 @@ final class RenderingAndResilienceTests: XCTestCase {
 
     func testDialogueBankCoversEveryMoodNonEmptyAndHasNoLegacyFarmingTerms() {
         let legacyTerms = ["花盆", "种子", "猫草", "小鱼干", "收成", "浇水", "施肥", "农场", "作物"]
+        let harshTerms = ["杂鱼", "其实我什么都知道", "本喵", "哼，"]
         for mood in HakimiMood.allCases {
             let lines = DialogueBank.lines(for: mood)
             XCTAssertFalse(lines.isEmpty, "Mood \(mood) must have dialogue lines")
             for line in lines {
                 XCTAssertFalse(line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                for forbidden in legacyTerms {
-                    XCTAssertFalse(line.contains(forbidden), "Found legacy farming term '\(forbidden)' in line: \(line)")
+                for forbidden in legacyTerms + harshTerms {
+                    XCTAssertFalse(line.contains(forbidden), "Found forbidden term '\(forbidden)' in line: \(line)")
                 }
             }
         }

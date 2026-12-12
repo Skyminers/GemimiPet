@@ -100,7 +100,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             bridgeService.start()
         }
 
-        gameState.say("本喵在桌角安静陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
+        gameState.say("我在桌角乖乖陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

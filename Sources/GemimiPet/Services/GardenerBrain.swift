@@ -129,14 +129,16 @@ public final class GardenerBrain {
             state.keystrokesSinceLastCommit += 1
         }
 
-        if state.typingCombo == 28 || (state.typingCombo >= 60 && state.typingCombo % 50 == 10) {
+        if state.typingCombo == 16 {
+            state.live2dBridge.flashExpression(.gentleSmile, duration: 2.2)
+        } else if state.typingCombo == 28 || (state.typingCombo >= 60 && state.typingCombo % 50 == 10) {
             state.live2dBridge.flashExpression(.starryAwe, duration: 2.2)
             state.live2dBridge.triggerEarFlutter(.both)
         } else if state.typingCombo == 45 {
-            // Subtle celebratory smug eyebrow raise on a deep typing streak!
-            state.live2dBridge.flashExpression(.smugTease, duration: 2.2)
-        } else if impact.kind == .enterKey && state.typingCombo >= 18 {
-            state.live2dBridge.flashExpression(.happySmile, duration: 1.4)
+            // Warm encouraging smile / tasty delight on a deep typing streak!
+            state.live2dBridge.flashExpression(Bool.random() ? .gentleSmile : .tastyLick, duration: 2.0)
+        } else if impact.kind == .enterKey && state.typingCombo >= 14 {
+            state.live2dBridge.flashExpression(Bool.random() ? .gentleSmile : .happySmile, duration: 1.5)
         }
         state.refreshBaselineExpression(now: now)
 
@@ -427,7 +429,7 @@ public final class GardenerBrain {
             beats.append(.pose(look: SIMD2<Float>(-0.18, 0.34), headTilt: 0.036, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.50))
             beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.46))
             beats.append(.keyTap(forcedHand: peckHand, kind: .normal, spotOverride: nil, intensity: 0.78, delayAfter: 0.62))
-            beats.append(.expression(.halfLidded, duration: 1.15, delayAfter: 0.38))
+            beats.append(.expression(.curiousPonder, duration: 1.25, delayAfter: 0.38))
             beats.append(.mumble(candidates: ["唔…换个更优雅的写法喵~", "敲歪一个字，改一下下~"], delayAfter: 0.04))
             let backspaceSpot = KeyZoneImpact.isometricPoint(col: 0.10, row: 0.18)
             for _ in 0..<3 {
@@ -438,13 +440,13 @@ public final class GardenerBrain {
                 beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: Double.random(in: 0.19...0.25)))
             }
             beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.04, delayAfter: 0.20))
-            beats.append(.expression(.happySmile, duration: 1.2, delayAfter: 0.14))
+            beats.append(.expression(.gentleSmile, duration: 1.4, delayAfter: 0.14))
             beats.append(.pose(look: SIMD2<Float>(0.10, 0.24), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.15))
 
         case .curiousTiltPonder:
-            // Pure calm contemplation with focused curious `'o'` expression: slow left tilt, slow right tilt, soft nod
+            // Pure calm contemplation with adorable pondering expression: slow left tilt, slow right tilt, soft nod
             let dir: Float = Bool.random() ? 1.0 : -1.0
-            beats.append(.expression(.curiousFocus, duration: 4.2, delayAfter: 0.02))
+            beats.append(.expression(.curiousPonder, duration: 4.2, delayAfter: 0.02))
             beats.append(.pose(look: SIMD2<Float>(0.16 - 0.50 * dir, -0.22), headTilt: 0.052 * dir, tailSpeed: 0.68, releaseHands: true, delayAfter: Double.random(in: 1.75...2.35)))
             beats.append(.earFlutter(side: dir > 0 ? .left : .right, delayAfter: 0.35))
             beats.append(.mumble(candidates: ["唔…让我安静捋一捋逻辑~", "慢慢想清楚再落爪喵~"], delayAfter: 0.04))
@@ -453,13 +455,13 @@ public final class GardenerBrain {
             beats.append(.nod(intensity: 0.55, delayAfter: 0.65))
 
         case .screenScanAndDoubleNod:
-            // Focused reading across two lines on the 3D holographic screen -> happy double-nod approval!
+            // Focused reading across two lines on the 3D holographic screen -> gentle warm double-nod approval!
             beats.append(.expression(.curiousFocus, duration: 3.7, delayAfter: 0.02))
             beats.append(.pose(look: SIMD2<Float>(-0.36, 0.28), headTilt: -0.022, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.85))
             beats.append(.pose(look: SIMD2<Float>(0.68, 0.28), headTilt: 0.020, tailSpeed: 0.80, releaseHands: true, delayAfter: 1.05))
             beats.append(.pose(look: SIMD2<Float>(-0.34, 0.38), headTilt: -0.018, tailSpeed: 0.84, releaseHands: true, delayAfter: 0.85))
             beats.append(.pose(look: SIMD2<Float>(0.66, 0.38), headTilt: 0.022, tailSpeed: 0.86, releaseHands: true, delayAfter: 0.95))
-            beats.append(.expression(.happySmile, duration: 1.5, delayAfter: 0.02))
+            beats.append(.expression(.gentleSmile, duration: 1.6, delayAfter: 0.02))
             beats.append(.nod(intensity: 0.52, delayAfter: 0.36))
             beats.append(.nod(intensity: 0.45, delayAfter: 0.45))
             beats.append(.mumble(candidates: ["嗯嗯，这几行看着很稳妥~", "核对好啦，继续往下走~"], delayAfter: 0.04))
@@ -468,19 +470,21 @@ public final class GardenerBrain {
             beats.append(.pose(look: SIMD2<Float>(0.16, 0.26), headTilt: 0.0, tailSpeed: 0.85, releaseHands: true, delayAfter: 0.95))
 
         case .catStretchAndEarWiggle:
-            // Glances fondly at her steaming latte mug -> blissful crescent smile -> soft ear wiggle
+            // Glances fondly at her steaming latte mug -> adorable tasty lick -> gentle smile & soft ear wiggle
             beats.append(.pose(look: SIMD2<Float>(0.70, 0.36), headTilt: 0.044, tailSpeed: 0.58, releaseHands: true, delayAfter: 0.45))
-            beats.append(.expression(.happySmile, duration: 2.2, delayAfter: 0.40))
+            beats.append(.expression(.tastyLick, duration: 1.55, delayAfter: 0.40))
             beats.append(.earFlutter(side: .left, delayAfter: 0.55))
-            beats.append(.earFlutter(side: .right, delayAfter: 0.65))
+            beats.append(.expression(.gentleSmile, duration: 1.50, delayAfter: 0.25))
+            beats.append(.earFlutter(side: .right, delayAfter: 0.55))
             beats.append(.mumble(candidates: ["热拿铁香香的，状态正好喵~", "深呼吸一下，继续稳稳推进~"], delayAfter: 0.04))
             beats.append(.pose(look: SIMD2<Float>(0.16, 0.28), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.05))
 
         case .suddenAlertPerk:
-            // Starry-eyed "Aha!" discovery -> soft shortcut chord -> rest
-            beats.append(.expression(.starryAwe, duration: 1.65, delayAfter: 0.02))
+            // Cute wide-eyed "Oh!!" discovery -> starry sparkle -> soft shortcut chord -> rest
+            beats.append(.expression(.softSurprised, duration: 0.95, delayAfter: 0.02))
             beats.append(.pose(look: SIMD2<Float>(0.16, 0.18), headTilt: 0.0, tailSpeed: 0.95, releaseHands: true, delayAfter: 0.25))
-            beats.append(.earFlutter(side: .both, delayAfter: 1.35))
+            beats.append(.earFlutter(side: .both, delayAfter: 0.85))
+            beats.append(.expression(.starryAwe, duration: 1.35, delayAfter: 0.20))
             beats.append(.nod(intensity: 0.48, delayAfter: 0.35))
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.26))
@@ -488,8 +492,8 @@ public final class GardenerBrain {
             beats.append(.pose(look: SIMD2<Float>(0.16, 0.26), headTilt: 0.0, tailSpeed: 0.86, releaseHands: true, delayAfter: 1.10))
 
         case .groovySpaceRhythm:
-            // Lo-fi happy sway rhythm: joyful crescent smile while tapping warm Spacebar/Enter accents!
-            beats.append(.expression(.happySmile, duration: 2.4, delayAfter: 0.02))
+            // Lo-fi happy sway rhythm: warm gentle smile while tapping Spacebar/Enter accents!
+            beats.append(.expression(.gentleSmile, duration: 2.4, delayAfter: 0.02))
             beats.append(.pose(look: SIMD2<Float>(-0.18, 0.42), headTilt: 0.042, tailSpeed: 1.05, releaseHands: false, delayAfter: 0.38))
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.23))
             beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.24))
@@ -635,7 +639,7 @@ public final class GardenerBrain {
         }
 
         let tag = workspace.map { "[\($0)] " } ?? ""
-        state.say("✦ \(tag)后台任务「\(shortLabel)」已起飞，本喵帮你盯着喵~", mood: .happy, duration: 3.6)
+        state.say("✦ \(tag)后台任务「\(shortLabel)」已起飞，我帮你乖乖盯着喵~", mood: .happy, duration: 3.6)
         syncAIChoreographyLoop(initialDelay: 1.55)
     }
 
@@ -818,6 +822,10 @@ public final class GardenerBrain {
                 } else if state.idleGapSeconds >= 240.0 {
                     if state.activeExpression != .drowsyFight {
                         state.live2dBridge.flashExpression(.drowsyFight, duration: 24.0)
+                    }
+                } else if state.idleGapSeconds >= 210.0 && state.idleGapSeconds < 214.0 {
+                    if state.activeExpression != .sleepyYawn {
+                        state.live2dBridge.flashExpression(.sleepyYawn, duration: 4.5)
                     }
                 }
             }

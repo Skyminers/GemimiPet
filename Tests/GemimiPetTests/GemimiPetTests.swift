@@ -12,7 +12,7 @@ final class GemimiPetTests: XCTestCase {
     }
 
     func testAllElevenAnimeSpritesExpressionsAndMetalPipelineLoadCleanly() {
-        XCTAssertEqual(SpriteName.allCases.count, 11)
+        XCTAssertEqual(SpriteName.allCases.count, 16)
         for sprite in SpriteName.allCases {
             XCTAssertNotNil(SpriteCatalog.image(for: sprite), "Sprite \(sprite.rawValue) must load from Resources")
         }
@@ -30,9 +30,9 @@ final class GemimiPetTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let brain = GardenerBrain(state: state)
 
-        // 1. Progressive petting: 1st -> happy/starry, 2nd -> playfulWink, 3rd -> shyBlush, 4th -> pout
+        // 1. Progressive petting: 1st -> gentleSmile/happySmile/starryAwe, 2nd -> playfulWink, 3rd -> shyBlush, 4th -> pout
         state.handlePetClickOrPoke()
-        XCTAssertTrue([FacialExpression.happySmile, .starryAwe].contains(state.activeExpression))
+        XCTAssertTrue([FacialExpression.gentleSmile, .happySmile, .starryAwe].contains(state.activeExpression))
         state.handlePetClickOrPoke()
         XCTAssertEqual(state.activeExpression, .playfulWink)
         state.handlePetClickOrPoke()

@@ -13,6 +13,11 @@ public enum SpriteName: String, CaseIterable {
     case focus = "hakimi_focus"
     case wink = "hakimi_wink"
     case shy = "hakimi_shy"
+    case gentle = "hakimi_gentle"
+    case ponder = "hakimi_ponder"
+    case yawn = "hakimi_yawn"
+    case lick = "hakimi_lick"
+    case surprised = "hakimi_surprised"
 }
 
 /// True multi-layer Live2D facial & ear decomposition parts extracted from the master sprite for 60-120 FPS detached kinematics.
@@ -87,9 +92,14 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
     case curiousFocus // Keenly focused code-reading gaze + tiny `'o'` mouth (`hakimi_focus`)
     case shyBlush     // Bashful rosy cheeks + wavy `~` mouth (`hakimi_shy`)
     case pout         // Tsundere puffed-cheek chin-rest pout (`hakimi_pout`)
-    case halfLidded   // Cool half-lidded deadpan / lazy side-eye (`半眯嫌弃`)
-    case smugTease    // Asymmetric sly raised eyebrow + corner smirk (`得意挑眉·嘴角微勾`)
+    case halfLidded   // Soft cozy half-lidded kitten look (`呆萌眯眼`)
+    case smugTease    // Playful upbeat proud smile (`开心小得意`)
     case drowsyFight  // Heavy drooping eyelids fighting sleep (`犯困眼皮打架`)
+    case gentleSmile  // Warm everyday open-eye smiling lower-lid look (`温柔浅笑`)
+    case curiousPonder // Cute inquisitive upward-right pondering glance (`呆萌思考`)
+    case sleepyYawn   // Adorable scrunched sleepy yawn with tiny yawn teardrops (`软萌打哈欠`)
+    case tastyLick    // Sparkling eager eyes gazing at latte + cute pink tongue lick (`嘴馋舔嘴`)
+    case softSurprised // Wide-eyed innocent wonder & dainty `'o'` surprise (`呆萌惊叹`)
 
     public var id: String { rawValue }
 
@@ -102,10 +112,15 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
         case .starryAwe: return "亮晶晶自豪"
         case .curiousFocus: return "好奇盯屏"
         case .shyBlush: return "害羞脸红"
-        case .pout: return "傲娇鼓脸"
-        case .halfLidded: return "半眯嫌弃"
-        case .smugTease: return "得意挑眉"
+        case .pout: return "软糯鼓脸"
+        case .halfLidded: return "呆萌眯眼"
+        case .smugTease: return "开心小得意"
         case .drowsyFight: return "犯困眼皮打架"
+        case .gentleSmile: return "温柔浅笑"
+        case .curiousPonder: return "呆萌思考"
+        case .sleepyYawn: return "软萌打哈欠"
+        case .tastyLick: return "嘴馋舔嘴"
+        case .softSurprised: return "呆萌惊叹"
         }
     }
 
@@ -119,6 +134,11 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
         case .curiousFocus: return .focus
         case .shyBlush: return .shy
         case .pout: return .pout
+        case .gentleSmile: return .gentle
+        case .curiousPonder: return .ponder
+        case .sleepyYawn: return .yawn
+        case .tastyLick: return .lick
+        case .softSurprised: return .surprised
         }
     }
 
@@ -127,7 +147,8 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
         switch self {
         case .neutral, .halfLidded, .smugTease, .drowsyFight:
             return true
-        case .cozyPeace, .happySmile, .playfulWink, .starryAwe, .curiousFocus, .shyBlush, .pout:
+        case .cozyPeace, .happySmile, .playfulWink, .starryAwe, .curiousFocus, .shyBlush, .pout,
+             .gentleSmile, .curiousPonder, .sleepyYawn, .tastyLick, .softSurprised:
             return false
         }
     }
@@ -139,24 +160,26 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
 
     public var isLeftEyeClosed: Bool {
         switch self {
-        case .cozyPeace, .happySmile, .playfulWink:
+        case .cozyPeace, .happySmile, .playfulWink, .sleepyYawn:
             return true
-        case .neutral, .starryAwe, .curiousFocus, .shyBlush, .pout, .halfLidded, .smugTease, .drowsyFight:
+        case .neutral, .starryAwe, .curiousFocus, .shyBlush, .pout, .halfLidded, .smugTease, .drowsyFight,
+             .gentleSmile, .curiousPonder, .tastyLick, .softSurprised:
             return false
         }
     }
 
     public var isRightEyeClosed: Bool {
         switch self {
-        case .cozyPeace, .happySmile:
+        case .cozyPeace, .happySmile, .sleepyYawn:
             return true
-        case .neutral, .playfulWink, .starryAwe, .curiousFocus, .shyBlush, .pout, .halfLidded, .smugTease, .drowsyFight:
+        case .neutral, .playfulWink, .starryAwe, .curiousFocus, .shyBlush, .pout, .halfLidded, .smugTease, .drowsyFight,
+             .gentleSmile, .curiousPonder, .tastyLick, .softSurprised:
             return false
         }
     }
 
     public var usesSmileLashPlane: Bool {
-        self == .happySmile || self == .playfulWink
+        self == .happySmile || self == .playfulWink || self == .gentleSmile || self == .tastyLick
     }
 
     public var rigParameters: ExpressionRigParameters {
@@ -204,24 +227,24 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
                 earAngleBiasL: 0.15, earAngleBiasR: -0.15
             )
         case .halfLidded:
-            // Classic cute anime half-lidded deadpan / lazy side-eye (`半眯嫌弃`) using real artist winged eyelashes!
+            // Soft cozy drowsy-cute half-lid (`呆萌眯眼`) — gentle relaxed eyelids without sharp contempt glare!
             return ExpressionRigParameters(
-                upperLidDropL: 0.42, upperLidDropR: 0.40,
-                lowerLidLiftL: 0.14, lowerLidLiftR: 0.14,
-                lidSlantL: 0.10, lidSlantR: 0.08,
-                browLiftL: -0.35, browLiftR: -0.25, browTiltL: 0.20, browTiltR: -0.05,
-                pupilScale: 0.94, mouthSmirk: -0.20,
-                earAngleBiasL: 0.16, earAngleBiasR: -0.08
+                upperLidDropL: 0.38, upperLidDropR: 0.38,
+                lowerLidLiftL: 0.16, lowerLidLiftR: 0.16,
+                lidSlantL: -0.05, lidSlantR: -0.05,
+                browLiftL: -0.15, browLiftR: -0.15, browTiltL: -0.12, browTiltR: -0.12,
+                pupilScale: 1.00, mouthSmirk: 0.05,
+                earAngleBiasL: 0.14, earAngleBiasR: -0.12
             )
         case .smugTease:
-            // Confident asymmetric eyebrow cock + sly narrowed left eye + wide cheeky right eye + upturned cat smirk (`得意挑眉·嘴角微勾`)
+            // Playful cheerful proud smile (`开心小得意`) — upbeat brow lift + bright warm smile without scheming slant!
             return ExpressionRigParameters(
-                upperLidDropL: 0.34, upperLidDropR: 0.06,
-                lowerLidLiftL: 0.18, lowerLidLiftR: 0.12,
-                lidSlantL: 0.16, lidSlantR: 0.0,
-                browLiftL: -0.28, browLiftR: 0.65, browTiltL: 0.28, browTiltR: 0.32,
-                pupilScale: 0.98, mouthSmirk: 0.55,
-                earAngleBiasL: 0.08, earAngleBiasR: 0.16
+                upperLidDropL: 0.16, upperLidDropR: 0.04,
+                lowerLidLiftL: 0.24, lowerLidLiftR: 0.20,
+                lidSlantL: 0.0, lidSlantR: 0.0,
+                browLiftL: -0.08, browLiftR: 0.56, browTiltL: 0.05, browTiltR: 0.15,
+                pupilScale: 1.05, mouthSmirk: 0.52,
+                earAngleBiasL: -0.06, earAngleBiasR: 0.10
             )
         case .drowsyFight:
             // Heavy asymmetric drooping eyelids slowly fighting sleep (`犯困眼皮打架`)
@@ -233,18 +256,51 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
                 pupilScale: 1.03, mouthSmirk: -0.10,
                 earAngleBiasL: 0.24, earAngleBiasR: -0.24
             )
+        case .gentleSmile:
+            return ExpressionRigParameters(
+                browLiftL: 0.18, browLiftR: 0.18,
+                pupilScale: 1.04,
+                earAngleBiasL: -0.04, earAngleBiasR: 0.04
+            )
+        case .curiousPonder:
+            return ExpressionRigParameters(
+                browLiftL: -0.05, browLiftR: 0.30,
+                earAngleBiasL: -0.08, earAngleBiasR: 0.06
+            )
+        case .sleepyYawn:
+            return ExpressionRigParameters(
+                browLiftL: -0.22, browLiftR: -0.22, browTiltL: -0.40, browTiltR: -0.40,
+                earAngleBiasL: 0.20, earAngleBiasR: -0.20
+            )
+        case .tastyLick:
+            return ExpressionRigParameters(
+                browLiftL: 0.28, browLiftR: 0.28,
+                pupilScale: 1.08,
+                earAngleBiasL: -0.10, earAngleBiasR: 0.10
+            )
+        case .softSurprised:
+            return ExpressionRigParameters(
+                browLiftL: 0.50, browLiftR: 0.50,
+                pupilScale: 0.96,
+                earAngleBiasL: -0.14, earAngleBiasR: 0.14
+            )
         }
     }
 
     public var emotionHeadTiltBias: Float {
         switch self {
         case .happySmile: return 0.028
+        case .gentleSmile: return 0.022
         case .playfulWink: return 0.036
+        case .tastyLick: return 0.032
+        case .curiousPonder: return 0.044
         case .cozyPeace: return 0.024
+        case .sleepyYawn: return 0.032
         case .shyBlush: return -0.042
-        case .halfLidded: return -0.032
-        case .smugTease: return 0.040
+        case .halfLidded: return -0.024
+        case .smugTease: return 0.036
         case .drowsyFight: return 0.035
+        case .softSurprised: return -0.016
         case .neutral, .starryAwe, .curiousFocus, .pout: return 0.0
         }
     }
@@ -252,13 +308,18 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
     public var emotionHeadLift: Float {
         switch self {
         case .happySmile: return 0.0018
+        case .gentleSmile: return 0.0014
         case .playfulWink: return 0.0020
+        case .tastyLick: return 0.0018
         case .starryAwe: return 0.0022
+        case .softSurprised: return 0.0028
         case .smugTease: return 0.0024
+        case .curiousPonder: return 0.0005
         case .curiousFocus: return -0.0012
         case .cozyPeace: return -0.0014
         case .shyBlush: return -0.0016
         case .halfLidded: return -0.0010
+        case .sleepyYawn: return -0.0020
         case .drowsyFight: return -0.0024
         case .pout: return -0.0018
         case .neutral: return 0.0
@@ -269,13 +330,16 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
         switch self {
         case .shyBlush: return 0.88
         case .happySmile, .playfulWink: return 0.58
-        case .starryAwe, .cozyPeace: return 0.45
+        case .tastyLick: return 0.50
+        case .starryAwe, .cozyPeace, .gentleSmile: return 0.45
+        case .sleepyYawn: return 0.42
         case .pout: return 0.50
         case .smugTease: return 0.34
+        case .softSurprised: return 0.30
         case .drowsyFight: return 0.28
-        case .curiousFocus: return 0.16
-        case .halfLidded: return 0.08
-        case .neutral: return 0.10
+        case .curiousFocus, .curiousPonder: return 0.26
+        case .halfLidded: return 0.22
+        case .neutral: return 0.24
         }
     }
 }
