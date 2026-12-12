@@ -47,8 +47,8 @@ public struct ExpressionRigParameters: Equatable {
     public var browTiltR: Float = 0.0
     public var pupilScale: Float = 1.0      // 0.90 = crisp focused, 1.12 = dilated starry awe/affection
     public var mouthSmirk: Float = 0.0      // -1 = slight frown, +1 = sly asymmetric corner smirk (`嘴角微勾`)
-    public var earAngleBiasL: Float = 0.0   // radians: + = flattened airplane ear, - = alert perked up
-    public var earAngleBiasR: Float = 0.0   // radians: - = flattened airplane ear, + = alert perked up
+    public var earAngleBiasL: Float = 0.0   // signed earLift radians: + = perked upright/forward, - = flattened airplane ear
+    public var earAngleBiasR: Float = 0.0   // signed earLift radians: + = perked upright/forward, - = flattened airplane ear
 
     public init(
         upperLidDropL: Float = 0.0,
@@ -189,42 +189,42 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
         case .cozyPeace:
             return ExpressionRigParameters(
                 browLiftL: -0.20, browLiftR: -0.20, browTiltL: -0.22, browTiltR: -0.22,
-                earAngleBiasL: 0.12, earAngleBiasR: -0.12
+                earAngleBiasL: -0.11, earAngleBiasR: -0.11
             )
         case .happySmile:
             return ExpressionRigParameters(
                 browLiftL: 0.35, browLiftR: 0.35,
                 mouthSmirk: 0.35,
-                earAngleBiasL: -0.06, earAngleBiasR: 0.06
+                earAngleBiasL: 0.07, earAngleBiasR: 0.07
             )
         case .playfulWink:
             return ExpressionRigParameters(
                 browLiftL: -0.15, browLiftR: 0.45, browTiltR: 0.30,
                 pupilScale: 1.06, mouthSmirk: 0.45,
-                earAngleBiasL: 0.08, earAngleBiasR: 0.08
+                earAngleBiasL: -0.06, earAngleBiasR: 0.10
             )
         case .starryAwe:
             return ExpressionRigParameters(
                 browLiftL: 0.55, browLiftR: 0.55,
                 pupilScale: 1.13, mouthSmirk: 0.30,
-                earAngleBiasL: -0.11, earAngleBiasR: 0.11
+                earAngleBiasL: 0.12, earAngleBiasR: 0.12
             )
         case .curiousFocus:
             return ExpressionRigParameters(
                 browLiftL: -0.22, browLiftR: -0.14, browTiltL: 0.32, browTiltR: 0.25,
                 pupilScale: 0.93,
-                earAngleBiasL: -0.09, earAngleBiasR: 0.09
+                earAngleBiasL: 0.12, earAngleBiasR: 0.12
             )
         case .shyBlush:
             return ExpressionRigParameters(
                 browLiftL: 0.22, browLiftR: 0.22, browTiltL: -0.65, browTiltR: -0.65,
                 pupilScale: 1.07,
-                earAngleBiasL: 0.17, earAngleBiasR: -0.17
+                earAngleBiasL: -0.19, earAngleBiasR: -0.19
             )
         case .pout:
             return ExpressionRigParameters(
                 browLiftL: -0.40, browLiftR: -0.40, browTiltL: 0.55, browTiltR: 0.55,
-                earAngleBiasL: 0.15, earAngleBiasR: -0.15
+                earAngleBiasL: -0.21, earAngleBiasR: -0.21
             )
         case .halfLidded:
             // Soft cozy drowsy-cute half-lid (`呆萌眯眼`) — gentle relaxed eyelids without sharp contempt glare!
@@ -234,7 +234,7 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
                 lidSlantL: -0.05, lidSlantR: -0.05,
                 browLiftL: -0.15, browLiftR: -0.15, browTiltL: -0.12, browTiltR: -0.12,
                 pupilScale: 1.00, mouthSmirk: 0.05,
-                earAngleBiasL: 0.14, earAngleBiasR: -0.12
+                earAngleBiasL: -0.12, earAngleBiasR: -0.08
             )
         case .smugTease:
             // Playful cheerful proud smile (`开心小得意`) — upbeat brow lift + bright warm smile without scheming slant!
@@ -244,45 +244,45 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
                 lidSlantL: 0.0, lidSlantR: 0.0,
                 browLiftL: -0.08, browLiftR: 0.56, browTiltL: 0.05, browTiltR: 0.15,
                 pupilScale: 1.05, mouthSmirk: 0.52,
-                earAngleBiasL: -0.06, earAngleBiasR: 0.10
+                earAngleBiasL: 0.06, earAngleBiasR: 0.11
             )
         case .drowsyFight:
-            // Heavy asymmetric drooping eyelids slowly fighting sleep (`犯困眼皮打架`)
+            // Soft cute sleepy eyelids (`犯困眼皮打架`) — capped below creepy slit & paired with downward iris follow!
             return ExpressionRigParameters(
-                upperLidDropL: 0.52, upperLidDropR: 0.56,
-                lowerLidLiftL: 0.08, lowerLidLiftR: 0.08,
-                lidSlantL: -0.22, lidSlantR: -0.22,
-                browLiftL: -0.20, browLiftR: -0.20, browTiltL: -0.45, browTiltR: -0.45,
-                pupilScale: 1.03, mouthSmirk: -0.10,
-                earAngleBiasL: 0.24, earAngleBiasR: -0.24
+                upperLidDropL: 0.46, upperLidDropR: 0.48,
+                lowerLidLiftL: 0.06, lowerLidLiftR: 0.06,
+                lidSlantL: -0.20, lidSlantR: -0.20,
+                browLiftL: -0.16, browLiftR: -0.16, browTiltL: -0.40, browTiltR: -0.40,
+                pupilScale: 1.04, mouthSmirk: 0.0,
+                earAngleBiasL: -0.32, earAngleBiasR: -0.32
             )
         case .gentleSmile:
             return ExpressionRigParameters(
                 browLiftL: 0.18, browLiftR: 0.18,
                 pupilScale: 1.04,
-                earAngleBiasL: -0.04, earAngleBiasR: 0.04
+                earAngleBiasL: 0.05, earAngleBiasR: 0.05
             )
         case .curiousPonder:
             return ExpressionRigParameters(
                 browLiftL: -0.05, browLiftR: 0.30,
-                earAngleBiasL: -0.08, earAngleBiasR: 0.06
+                earAngleBiasL: 0.11, earAngleBiasR: 0.03
             )
         case .sleepyYawn:
             return ExpressionRigParameters(
                 browLiftL: -0.22, browLiftR: -0.22, browTiltL: -0.40, browTiltR: -0.40,
-                earAngleBiasL: 0.20, earAngleBiasR: -0.20
+                earAngleBiasL: -0.21, earAngleBiasR: -0.21
             )
         case .tastyLick:
             return ExpressionRigParameters(
                 browLiftL: 0.28, browLiftR: 0.28,
                 pupilScale: 1.08,
-                earAngleBiasL: -0.10, earAngleBiasR: 0.10
+                earAngleBiasL: 0.10, earAngleBiasR: 0.10
             )
         case .softSurprised:
             return ExpressionRigParameters(
                 browLiftL: 0.50, browLiftR: 0.50,
                 pupilScale: 0.96,
-                earAngleBiasL: -0.14, earAngleBiasR: 0.14
+                earAngleBiasL: 0.15, earAngleBiasR: 0.15
             )
         }
     }

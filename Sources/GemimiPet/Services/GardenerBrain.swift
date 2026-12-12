@@ -114,7 +114,8 @@ public final class GardenerBrain {
         let tapIntensity: Float = (impact.kind == .enterKey) ? 1.18 : (impact.kind == .spacebar ? 1.06 : 0.92)
         state.live2dBridge.notifyKeyTap(hand: hand, intensity: tapIntensity, keySpotX: Float(impact.keySpot.x))
 
-        // 2. Combo & Daily Pulse tracking + Contextual Flow Expressions
+        // 2. Combo & Daily Pulse tracking + Contextual Flow Expressions + Lively Listening/Duang Ear Reactions
+        let wasIdlePause = state.idleGapSeconds >= 6.0
         if let prev = state.lastKeystrokeAt, now.timeIntervalSince(prev) <= 3.0 {
             state.typingCombo += 1
         } else {
@@ -122,6 +123,10 @@ public final class GardenerBrain {
         }
         state.lastKeystrokeAt = now
         state.idleGapSeconds = 0
+        if wasIdlePause && state.typingCombo == 1 {
+            // Ears perk upright & forward to listen attentively as user begins typing!
+            state.live2dBridge.flashEarPosture(.listeningForward, duration: 2.6, flickAfter: false)
+        }
         state.rolloverDailyPulseIfNeeded(now: now)
         state.save.dailyPulse.keystrokes += 1
         state.save.totalKeystrokes += 1
@@ -131,14 +136,17 @@ public final class GardenerBrain {
 
         if state.typingCombo == 16 {
             state.live2dBridge.flashExpression(.gentleSmile, duration: 2.2)
+            state.live2dBridge.triggerEarFlutter(Bool.random() ? .left : .right)
         } else if state.typingCombo == 28 || (state.typingCombo >= 60 && state.typingCombo % 50 == 10) {
             state.live2dBridge.flashExpression(.starryAwe, duration: 2.2)
             state.live2dBridge.triggerEarFlutter(.both)
         } else if state.typingCombo == 45 {
             // Warm encouraging smile / tasty delight on a deep typing streak!
             state.live2dBridge.flashExpression(Bool.random() ? .gentleSmile : .tastyLick, duration: 2.0)
+            state.live2dBridge.triggerEarFlutter(.both)
         } else if impact.kind == .enterKey && state.typingCombo >= 14 {
             state.live2dBridge.flashExpression(Bool.random() ? .gentleSmile : .happySmile, duration: 1.5)
+            state.live2dBridge.triggerEarFlutter(Bool.random() ? .left : .right)
         }
         state.refreshBaselineExpression(now: now)
 
@@ -812,18 +820,18 @@ public final class GardenerBrain {
         } else {
             state.idleGapSeconds += dt
 
-            // Calm, Low-Distraction Idle Rhythm: sleepy eyes after 4 mins, peaceful closed-eye snooze + `zZz` after 5 mins!
+            // Calm, Low-Distraction Idle Rhythm: adorable sleepy yawn around 3.5-4 mins, peaceful closed-eye snooze + `zZz` after 5 mins!
             if state.speechBubble == nil && state.pendingDropOffer == nil && !state.isHandsOffKeyboard {
                 if state.idleGapSeconds >= 300.0 {
                     if !state.isCozyDozing {
                         state.isCozyDozing = true
                         state.live2dBridge.setContextExpression(.cozyPeace)
                     }
-                } else if state.idleGapSeconds >= 240.0 {
-                    if state.activeExpression != .drowsyFight {
-                        state.live2dBridge.flashExpression(.drowsyFight, duration: 24.0)
+                } else if state.idleGapSeconds >= 245.0 && state.idleGapSeconds < 252.0 {
+                    if state.activeExpression != .sleepyYawn {
+                        state.live2dBridge.flashExpression(.sleepyYawn, duration: 5.5)
                     }
-                } else if state.idleGapSeconds >= 210.0 && state.idleGapSeconds < 214.0 {
+                } else if state.idleGapSeconds >= 210.0 && state.idleGapSeconds < 215.0 {
                     if state.activeExpression != .sleepyYawn {
                         state.live2dBridge.flashExpression(.sleepyYawn, duration: 4.5)
                     }

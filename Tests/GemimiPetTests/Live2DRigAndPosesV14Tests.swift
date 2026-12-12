@@ -507,4 +507,144 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
             XCTAssertEqual(tapLWhite.width, size)
         }
     }
+
+    func testElasticDuangEarFlickAndListeningAirplanePosturesWithZeroGapGPUProof() throws {
+        // 1. Verify snappy 0.46s real-kitten 4-phase curve: 先敏捷向下探 -> 65ms 欻的一下收回 -> duang #1 -> duang #2 -> settle
+        let dip    = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.095)
+        let snap   = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.160)
+        let d1Down = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.225)
+        let d1Up   = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.290)
+        let d2Down = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.350)
+        let d2Up   = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.405)
+        let end    = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: Live2DPetMetalView.Coordinator.elasticEarFlickDuration)
+
+        XCTAssertLessThan(dip.lift, -0.26, "Phase 1 (先向下探) must briskly fold downward in 3D")
+        XCTAssertLessThan(dip.scaleAlong, 0.78, "Phase 1 must foreshorten ear in 3D depth")
+        XCTAssertLessThan(dip.tipBend, -0.10, "Phase 1 ear tip must droop softly")
+        XCTAssertGreaterThan(snap.lift, 0.14, "Phase 2 (欻的一下收回) must snap crisply upright in ~65ms")
+        XCTAssertGreaterThan(snap.scaleAlong, 1.04, "Phase 2 upward snap should open & lift ear")
+        XCTAssertLessThan(d1Down.lift, -0.10, "Phase 3 (duang #1) must bounce back down")
+        XCTAssertGreaterThan(d1Up.lift, 0.06, "Phase 3 (duang #1) must spring back up")
+        XCTAssertLessThan(d2Down.lift, -0.03, "Phase 4 (duang #2) must give a delicate second flutter")
+        XCTAssertGreaterThan(d2Up.lift, 0.015, "Phase 4 (duang #2) must pop lightly before settling")
+        XCTAssertEqual(end.lift, 0.0, accuracy: 0.001)
+        XCTAssertEqual(end.tipBend, 0.0, accuracy: 0.001)
+
+        // Verify C1 smoothness at 60Hz (crisp 65ms feline snap without discontinuities)
+        var prev = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: 0.0)
+        for step in 1...30 {
+            let t = Live2DPetMetalView.Coordinator.elasticEarFlickDuration * Float(step) / 30.0
+            let cur = Live2DPetMetalView.Coordinator.evaluateElasticEarFlick(elapsed: t)
+            XCTAssertLessThan(abs(cur.lift - prev.lift), 0.19, "Snappy 0.46s kitten flick must stay C1-smooth at 60Hz (step \(step))")
+            prev = cur
+        }
+
+        // 2. Verify 2.5D Listening Forward vs Airplane Back postures
+        let listenL = Live2DPetMetalView.Coordinator.evaluateEarPosture(.listeningForward, time: 0.0, isLeft: true)
+        let listenR = Live2DPetMetalView.Coordinator.evaluateEarPosture(.listeningForward, time: 0.0, isLeft: false)
+        let planeL  = Live2DPetMetalView.Coordinator.evaluateEarPosture(.airplaneBack, time: 0.0, isLeft: true)
+        let planeR  = Live2DPetMetalView.Coordinator.evaluateEarPosture(.airplaneBack, time: 0.0, isLeft: false)
+        XCTAssertGreaterThan(listenL.lift, 0.12)
+        XCTAssertGreaterThan(listenL.scaleAlong, 1.05, "Listening posture must lift/stretch ears forward")
+        XCTAssertLessThan(planeL.lift, -0.20)
+        XCTAssertLessThan(planeL.scaleAlong, 0.90, "Airplane posture must foreshorten ears backward in 2.5D")
+
+        // 3. Render real 3-pass Metal GPU frames on PURE WHITE and DARK backgrounds & assert ZERO white-gap root bleed!
+        let coord = Live2DPetMetalView.Coordinator()
+        guard coord.device != nil else { return }
+
+        let size = 640
+        let whiteBG = MTLClearColorMake(1.0, 1.0, 1.0, 1.0)
+        let darkBG  = MTLClearColorMake(0.08, 0.09, 0.14, 1.0)
+
+        func rgbaBytes(_ cg: CGImage) throws -> [UInt8] {
+            var buf = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &buf, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: cg.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            return buf
+        }
+        func countBleed(_ wBuf: [UInt8], _ dBuf: [UInt8], xRange: Range<Int>, yRange: Range<Int>) -> Int {
+            var c = 0
+            for y in yRange {
+                for x in xRange {
+                    let i = (y * size + x) * 4
+                    let lumW = (Int(wBuf[i]) + Int(wBuf[i + 1]) + Int(wBuf[i + 2])) / 3
+                    let lumD = (Int(dBuf[i]) + Int(dBuf[i + 1]) + Int(dBuf[i + 2])) / 3
+                    if lumW - lumD > 45 { c += 1 }
+                }
+            }
+            return c
+        }
+
+        let planeW  = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .shyBlush, bodyPose: .idle, earSampleL: planeL, earSampleR: planeR, bgColor: whiteBG))
+        let planeD  = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .shyBlush, bodyPose: .idle, earSampleL: planeL, earSampleR: planeR, bgColor: darkBG))
+        let listenW = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .curiousFocus, bodyPose: .idle, earSampleL: listenL, earSampleR: listenR, bgColor: whiteBG))
+        let listenD = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .curiousFocus, bodyPose: .idle, earSampleL: listenL, earSampleR: listenR, bgColor: darkBG))
+
+        let bPlaneW  = try rgbaBytes(planeW),  bPlaneD  = try rgbaBytes(planeD)
+        let bListenW = try rgbaBytes(listenW), bListenD = try rgbaBytes(listenD)
+
+        XCTAssertEqual(countBleed(bPlaneW,  bPlaneD,  xRange: 225..<255, yRange: 96..<128), 0, "Airplane left ear inner root must have 0 white gap")
+        XCTAssertEqual(countBleed(bPlaneW,  bPlaneD,  xRange: 376..<406, yRange: 92..<124), 0, "Airplane right ear inner root must have 0 white gap")
+        XCTAssertEqual(countBleed(bListenW, bListenD, xRange: 162..<190, yRange: 174..<196), 0, "Listening left ear outer root must have 0 white gap")
+        XCTAssertEqual(countBleed(bListenW, bListenD, xRange: 446..<468, yRange: 156..<174), 0, "Listening right ear outer root must have 0 white gap")
+
+        if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
+            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let restW    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, earSampleL: EarMotionSample(), earSampleR: EarMotionSample(), bgColor: whiteBG))
+            let dipW     = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, earSampleL: dip, earSampleR: dip, bgColor: whiteBG))
+            let snapW    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .happySmile, bodyPose: .idle, earSampleL: snap, earSampleR: snap, bgColor: whiteBG))
+            let d1DownW  = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .gentleSmile, bodyPose: .idle, earSampleL: d1Down, earSampleR: d1Down, bgColor: whiteBG))
+            let d1UpW    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .gentleSmile, bodyPose: .idle, earSampleL: d1Up, earSampleR: d1Up, bgColor: whiteBG))
+            let singleLW = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .curiousPonder, bodyPose: .idle, earSampleL: dip, earSampleR: EarMotionSample(), bgColor: whiteBG))
+
+            // 2 rows x 4 cols zoomed upper-head sheet on PURE WHITE:
+            // Row 1 (top): Phase 1 先向下探 | Phase 2 欻的一下收回 | Phase 3 duang#1下 | Phase 3 duang#1上
+            // Row 0 (bot): 常态静止 | 立起向前倾听 (listening) | 往后压飞机耳 (airplane) | 单耳忽闪 (left probe)
+            let frames = [dipW, snapW, d1DownW, d1UpW, restW, listenW, planeW, singleLW]
+            let cropRect = CGRect(x: 95, y: 12, width: 450, height: 245)
+            let cw = 450, ch = 245, cols = 4, rows = 2
+            let sCtx = try XCTUnwrap(CGContext(
+                data: nil, width: cw * cols, height: ch * rows, bitsPerComponent: 8, bytesPerRow: cw * cols * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            for (idx, cg) in frames.enumerated() {
+                if let cropped = cg.cropping(to: cropRect) {
+                    let col = idx % cols
+                    let row = rows - 1 - (idx / cols)
+                    sCtx.draw(cropped, in: CGRect(x: col * cw, y: row * ch, width: cw, height: ch))
+                }
+            }
+            let outCG = try XCTUnwrap(sCtx.makeImage())
+            let rep = NSBitmapImageRep(cgImage: outCG)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(
+                to: URL(fileURLWithPath: "\(scratchDir)/metal_ear_duang_and_postures_8frame.png")
+            )
+
+            // Also dump a zoomed 4-panel face proof sheet for drowsy/half-lidded/mid-blink eyes (verifying lid-coupled pupil follow & spotless lashes!)
+            let fDrowsy   = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .drowsyFight, bodyPose: .idle, bgColor: whiteBG))
+            let fHalf     = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .halfLidded, bodyPose: .idle, bgColor: whiteBG))
+            let fMidBlink = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, overrideEyeScaleL: 0.48, overrideEyeScaleR: 0.48, bgColor: whiteBG))
+            let fYawn     = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .sleepyYawn, bodyPose: .idle, bgColor: whiteBG))
+            let faceCrop  = CGRect(x: 185, y: 190, width: 280, height: 195)
+            let fcw = 280, fch = 195
+            let fCtx = try XCTUnwrap(CGContext(
+                data: nil, width: fcw * 4, height: fch, bitsPerComponent: 8, bytesPerRow: fcw * 4 * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            for (idx, cg) in [fDrowsy, fHalf, fMidBlink, fYawn].enumerated() {
+                if let cropped = cg.cropping(to: faceCrop) {
+                    fCtx.draw(cropped, in: CGRect(x: idx * fcw, y: 0, width: fcw, height: fch))
+                }
+            }
+            let fOutCG = try XCTUnwrap(fCtx.makeImage())
+            let fRep = NSBitmapImageRep(cgImage: fOutCG)
+            try XCTUnwrap(fRep.representation(using: .png, properties: [:])).write(
+                to: URL(fileURLWithPath: "\(scratchDir)/metal_drowsy_eye_fix_proof.png")
+            )
+        }
+    }
 }

@@ -657,7 +657,8 @@ public final class GameState: ObservableObject {
 
     public func handleCrownPetStroke(now: Date = Date()) {
         isCozyDozing = false
-        live2dBridge.triggerEarFlutter(.both)
+        // Like a real kitten enjoying head scritches: ears fold back into cute airplane ears, then spring up with a `duang~duang~` flick!
+        live2dBridge.flashEarPosture(.airplaneBack, duration: 2.3, flickAfter: true)
         live2dBridge.flashExpression(Bool.random() ? .gentleSmile : .happySmile, duration: 2.6)
         popups.append(FloatingPopup(style: .heart, x: 0.52, y: 0.22, createdAt: now))
     }
@@ -862,20 +863,23 @@ public final class GameState: ObservableObject {
         recentPokeTimestamps.append(now)
 
         if recentPokeTimestamps.count >= 4 {
-            // 4+ rapid pokes -> Authentic hand-drawn tsundere puffed-cheek pout (clears any active keyboard tap immediately!)
+            // 4+ rapid pokes -> Soft puffed-cheek pout + cute airplane ears (clears any active keyboard tap immediately!)
             recentPokeTimestamps.removeAll()
             tapHand = .none
             tapHandReleaseAt = nil
             live2dBridge.releaseTapHand()
+            live2dBridge.flashEarPosture(.airplaneBack, duration: 3.0, flickAfter: true)
             triggerSpringImpulse(scaleX: 0.96, scaleY: 1.05)
             say(DialogueBank.randomLine(for: .hiss), mood: .hiss, duration: 3.6)
         } else if recentPokeTimestamps.count == 3 {
-            // 3rd pet -> Bashful rosy shy blush!
+            // 3rd pet -> Bashful rosy shy blush + soft airplane ears!
+            live2dBridge.flashEarPosture(.airplaneBack, duration: 2.5, flickAfter: true)
             triggerSpringImpulse(scaleX: 1.02, scaleY: 0.98)
             popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24))
             say(DialogueBank.randomLine(for: .blush), mood: .blush, duration: 3.2)
         } else {
-            // 1st gentle pet -> Happy smile & lively ear flutter! 2nd -> Playful wink!
+            // 1st gentle pet -> Warm smile & signature `先下探 → 欻收回 → duang~duang~` ear flick! 2nd -> Playful wink!
+            live2dBridge.triggerEarFlutter(.both)
             triggerSpringImpulse(scaleX: 1.04, scaleY: 0.96)
             popups.append(FloatingPopup(style: .heart, x: 0.50, y: 0.24))
             if recentPokeTimestamps.count == 2 {

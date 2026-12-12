@@ -43,6 +43,27 @@ public enum EarFlutterSide: Equatable {
     case both
 }
 
+public enum EarPosture: Equatable {
+    case neutral
+    case listeningForward // 耳朵立起来向前：认真倾听用户的心声
+    case airplaneBack     // 耳朵往后压：可爱飞机耳
+}
+
+/// 2.5D elastic cat-ear kinematic sample (signed `lift`: + = perk upright/forward, - = droop/airplane flat).
+public struct EarMotionSample: Equatable {
+    public var lift: Float = 0.0
+    public var tipBend: Float = 0.0
+    public var scaleAlong: Float = 1.0
+    public var scaleAcross: Float = 1.0
+
+    public init(lift: Float = 0.0, tipBend: Float = 0.0, scaleAlong: Float = 1.0, scaleAcross: Float = 1.0) {
+        self.lift = lift
+        self.tipBend = tipBend
+        self.scaleAlong = scaleAlong
+        self.scaleAcross = scaleAcross
+    }
+}
+
 public enum SignatureMotionKind: String, CaseIterable, Equatable {
     case subagentSummon      // Glance at hairclip -> launch pop -> follow wisp swoop -> conductor nod
     case subagentRecall      // Eyes catch returning wisp at hairclip -> playful tilt -> wink
@@ -146,6 +167,10 @@ public final class Live2DAnimationBridge {
         coordinator?.receiveEarFlutter(side)
     }
 
+    public func flashEarPosture(_ posture: EarPosture, duration: Float = 2.4, flickAfter: Bool = false) {
+        coordinator?.receiveFlashEarPosture(posture, duration: duration, flickAfter: flickAfter)
+    }
+
     public func flashMicroExpression(_ pose: SpriteName?, duration: Float = 0.90) {
         if pose == .pout {
             flashExpression(.pout, duration: duration)
@@ -222,6 +247,14 @@ private struct DetachedPartUniforms {
     var parallaxY: Float
     var nightAmbient: Float
     var partAlpha: Float
+    // 2.5D Plush Elastic Ear Deformation (root-locked at `along <= 0`, smooth tip whip-bend & perspective foreshortening!)
+    var spineX: Float
+    var spineY: Float
+    var perpX: Float
+    var perpY: Float
+    var tipBend: Float
+    var scaleAlong: Float
+    var scaleAcross: Float
 }
 
 private struct CharacterUniforms {
@@ -520,7 +553,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var pendulumPos: Float = 0
         private var pendulumVel: Float = 0
 
-        // Smooth Spring-Driven Wrist Cushions & Ear Perks (smooth attack & settle, zero 0ms snaps!)
+        // Smooth Spring-Driven Wrist Cushions & 2.5D Elastic Lively Cat Ears (`先下探 → 欻收回 → duang~duang~` + 倾听立耳 + 飞机耳)
         private var strikeL: Float = 0
         private var strikeVelL: Float = 0
         private var strikeR: Float = 0
@@ -529,7 +562,26 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         private var earVelL: Float = 0
         private var earPosR: Float = 0
         private var earVelR: Float = 0
-        private var nextEarTwitchCountdown: Float = 20.0
+        private var earFlickAgeL: Float = -1.0       // < 0 = inactive; >= 0 advances through 0.84s dip -> snap -> duang~duang~ curve!
+        private var earFlickAgeR: Float = -1.0
+        private var earFlickDelayL: Float = 0.0      // Slight natural stagger (~55ms) on dual-ear flutter!
+        private var earFlickDelayR: Float = 0.0
+        private var earFlickGainL: Float = 1.0
+        private var earFlickGainR: Float = 1.0
+        private var flashEarPosture: EarPosture = .neutral
+        private var flashEarPostureRemaining: Float = 0.0
+        private var flickAfterPostureEnds: Bool = false
+        private var earListenBlend: Float = 0.0      // Smooth [0, 1] blend for `listeningForward` (耳朵立起来向前倾听)
+        private var earAirplaneBlend: Float = 0.0    // Smooth [0, 1] blend for `airplaneBack` (耳朵往后压可爱飞机耳)
+        private var smartHairHoverL: Float = 0.0     // Real-kitten "聪明毛" unilateral left ear-tip proximity 3D dodge [0, 1]
+        private var smartHairHoverR: Float = 0.0     // Real-kitten "聪明毛" unilateral right ear-tip proximity 3D dodge [0, 1]
+        private var smartHairTwitchL: Float = 0.0    // Subtle nervous reflex micro-duck when teasing left "聪明毛"
+        private var smartHairTwitchR: Float = 0.0    // Subtle nervous reflex micro-duck when teasing right "聪明毛"
+        private var wasGrazingEarTipL: Bool = false
+        private var wasGrazingEarTipR: Bool = false
+        private var earTipTriggerCooldownL: Float = 0.0
+        private var earTipTriggerCooldownR: Float = 0.0
+        private var nextEarTwitchCountdown: Float = 10.0
 
         private var keyGlow: Float = 0
 
@@ -615,18 +667,162 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             cozySquintRemaining = cozySquintTotal
         }
 
-        func receiveEarFlutter(_ side: EarFlutterSide) {
+        static let elasticEarFlickDuration: Float = 0.46
+
+        /// Pure 60-120fps C1-smooth evaluator for Hakimi's snappy real-kitten 3D ear flick ("忽闪忽闪"):
+        /// Phase 1 (0.000-0.095s): 先敏捷向下探 (crisp 3D fold down `-0.32 rad`, 28% 3D depth compression)
+        /// Phase 2 (0.095-0.160s): 欻的一下闪电收回! (65ms explosive feline snap upright `+0.17 rad`)
+        /// Phase 3 (0.160-0.290s): duang～ #1 (light crisp rebound `-0.145 -> +0.095 rad`)
+        /// Phase 4 (0.290-0.460s): duang～ #2 (delicate rapid micro-flutter `-0.055 -> +0.032 -> 0.0`)
+        static func evaluateElasticEarFlick(elapsed: Float) -> EarMotionSample {
+            let dur = elasticEarFlickDuration
+            guard elapsed >= 0.0 && elapsed <= dur else { return EarMotionSample() }
+
+            func smooth01(_ t: Float) -> Float {
+                let c = simd_clamp(t, 0.0, 1.0)
+                return c * c * (3.0 - 2.0 * c)
+            }
+            func seg(_ t: Float, _ t0: Float, _ t1: Float, _ v0: Float, _ v1: Float) -> Float {
+                let s = smooth01((t - t0) / max(0.0001, t1 - t0))
+                return v0 + (v1 - v0) * s
+            }
+
+            let lift: Float
+            if elapsed < 0.095 {
+                // Phase 1: 先敏捷向下探! (Quick agile 3D duck down)
+                lift = seg(elapsed, 0.000, 0.095, 0.0, -0.32)
+            } else if elapsed < 0.160 {
+                // Phase 2: 欻的一下收回来! (65ms snappy feline recovery whip!)
+                lift = seg(elapsed, 0.095, 0.160, -0.32, 0.17)
+            } else if elapsed < 0.225 {
+                // Phase 3a: duang #1 crisp light rebound down
+                lift = seg(elapsed, 0.160, 0.225, 0.17, -0.145)
+            } else if elapsed < 0.290 {
+                // Phase 3b: duang #1 springy pop up
+                lift = seg(elapsed, 0.225, 0.290, -0.145, 0.095)
+            } else if elapsed < 0.350 {
+                // Phase 4a: duang #2 delicate micro-dip
+                lift = seg(elapsed, 0.290, 0.350, 0.095, -0.055)
+            } else if elapsed < 0.405 {
+                // Phase 4b: duang #2 light final pop
+                lift = seg(elapsed, 0.350, 0.405, -0.055, 0.032)
+            } else {
+                // Crisp settle to neutral
+                lift = seg(elapsed, 0.405, dur, 0.032, 0.0)
+            }
+
+            // Child Deformer: crisp plush ear-tip follow-through lagging ~20ms behind base snap
+            let tipElapsed = elapsed - 0.020
+            let tipBend: Float
+            if tipElapsed <= 0.0 {
+                tipBend = seg(elapsed, 0.0, 0.020, 0.0, -0.03)
+            } else if tipElapsed < 0.095 {
+                tipBend = seg(tipElapsed, 0.000, 0.095, -0.03, -0.16)
+            } else if tipElapsed < 0.160 {
+                tipBend = seg(tipElapsed, 0.095, 0.160, -0.16, 0.16)
+            } else if tipElapsed < 0.225 {
+                tipBend = seg(tipElapsed, 0.160, 0.225, 0.16, -0.10)
+            } else if tipElapsed < 0.290 {
+                tipBend = seg(tipElapsed, 0.225, 0.290, -0.10, 0.065)
+            } else if tipElapsed < 0.350 {
+                tipBend = seg(tipElapsed, 0.290, 0.350, 0.065, -0.035)
+            } else if tipElapsed < 0.405 {
+                tipBend = seg(tipElapsed, 0.350, 0.405, -0.035, 0.020)
+            } else {
+                tipBend = seg(tipElapsed, 0.405, dur - 0.020, 0.020, 0.0)
+            }
+
+            // Asymmetric 3D pitch foreshortening: folding backward/downward dramatically compresses ear height (up to -28%!)
+            // while perking upright opens the ear tall & forward!
+            let scaleAlong = (lift < 0.0) ? (1.0 + lift * 0.88) : (1.0 + lift * 0.45)
+            let scaleAcross = (lift < 0.0) ? (1.0 - lift * 0.16) : (1.0 - lift * 0.12)
+            return EarMotionSample(lift: lift, tipBend: tipBend, scaleAlong: scaleAlong, scaleAcross: scaleAcross)
+        }
+
+        /// Pure evaluator for Hakimi's two expressive 3D cat-ear postures:
+        /// - `.listeningForward`: 整只耳朵立起 + 3D 耳窝向前张开（认真倾听用户心声）
+        /// - `.airplaneBack`: 3D 立体向后折平（压缩 ~31% 高度 + 紫色耳背向前翻转收窄粉色耳窝 + 柔和立体阴影）
+        static func evaluateEarPosture(_ posture: EarPosture, time: Float = 0.0, isLeft: Bool = true) -> EarMotionSample {
+            switch posture {
+            case .neutral:
+                return EarMotionSample()
+            case .listeningForward:
+                let phase: Float = isLeft ? 0.0 : 0.75
+                let microRadar: Float = sin(time * 2.3 + phase) * 0.020
+                return EarMotionSample(
+                    lift: 0.20 + microRadar,
+                    tipBend: 0.07 + microRadar * 0.5,
+                    scaleAlong: 1.08,
+                    scaleAcross: 0.96
+                )
+            case .airplaneBack:
+                let phase: Float = isLeft ? 0.0 : 0.4
+                let softBreath: Float = sin(time * 1.4 + phase) * 0.012
+                return EarMotionSample(
+                    lift: -0.34 + softBreath,
+                    tipBend: -0.10,
+                    scaleAlong: 0.69,
+                    scaleAcross: 1.06
+                )
+            }
+        }
+
+        /// Crisp unilateral Phase-2 recovery ("欻的一下收回来 → duang～两下") triggered when cursor pulls away from "聪明毛"!
+        func receiveEarSnapRecovery(_ side: EarFlutterSide) {
             ensureHighRefreshFPS()
-            // Elastic feline spring impulse that stacks smoothly on rapid clicks without hard-clipping flat!
+            let phase2Start: Float = 0.095
             switch side {
             case .left:
-                earVelL = min(9.5, earVelL + 5.8)
+                earFlickDelayL = 0.0
+                earFlickAgeL = phase2Start
+                earFlickGainL = 0.95
             case .right:
-                earVelR = min(9.5, earVelR + 5.8)
+                earFlickDelayR = 0.0
+                earFlickAgeR = phase2Start
+                earFlickGainR = 0.95
             case .both:
-                earVelL = min(9.5, earVelL + 5.2)
-                earVelR = min(9.5, earVelR + 5.2)
+                earFlickDelayL = 0.0
+                earFlickDelayR = 0.035
+                earFlickAgeL = phase2Start
+                earFlickAgeR = phase2Start
+                earFlickGainL = 0.95
+                earFlickGainR = 0.95
             }
+        }
+
+        func receiveEarFlutter(_ side: EarFlutterSide) {
+            ensureHighRefreshFPS()
+            // Trigger our signature `先向下探 → 欻的一下收回 → duang~duang~` elastic flick!
+            // If already mid-flick near settle, restart crisply; if in early anticipation, boost energy smoothly.
+            switch side {
+            case .left:
+                earFlickDelayL = 0.0
+                earFlickAgeL = (earFlickAgeL >= 0.0 && earFlickAgeL < 0.14) ? earFlickAgeL : 0.0
+                earFlickGainL = 1.0
+                earVelL = min(6.5, earVelL + 3.2)
+            case .right:
+                earFlickDelayR = 0.0
+                earFlickAgeR = (earFlickAgeR >= 0.0 && earFlickAgeR < 0.14) ? earFlickAgeR : 0.0
+                earFlickGainR = 1.0
+                earVelR = min(6.5, earVelR + 3.2)
+            case .both:
+                let leadLeft = Bool.random()
+                earFlickDelayL = leadLeft ? 0.0 : 0.055
+                earFlickDelayR = leadLeft ? 0.055 : 0.0
+                earFlickAgeL = 0.0
+                earFlickAgeR = 0.0
+                earFlickGainL = 1.0
+                earFlickGainR = 1.0
+                earVelL = min(6.5, earVelL + 2.8)
+                earVelR = min(6.5, earVelR + 2.8)
+            }
+        }
+
+        func receiveFlashEarPosture(_ posture: EarPosture, duration: Float, flickAfter: Bool = false) {
+            ensureHighRefreshFPS()
+            flashEarPosture = posture
+            flashEarPostureRemaining = max(0.4, duration)
+            flickAfterPostureEnds = flickAfter
         }
 
         func setContextExpression(_ expression: FacialExpression) {
@@ -1246,22 +1442,57 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 encoder.setRenderPipelineState(partPipeline)
                 encoder.setFragmentSamplerState(samplerState, index: 0)
 
-                let earYawTilt = headYawPos * 0.032
-                let earPerkL = -cursorProximityPos * 0.045
-                let earPerkR =  cursorProximityPos * 0.045
-                let smoothFlutterL = tanh(earPosL) * 0.20
-                let smoothFlutterR = tanh(earPosR) * 0.20
+                let earYawTilt = headYawPos * 0.030
+                let flickL = (earFlickAgeL >= 0.0 && earFlickDelayL <= 0.0)
+                    ? Self.evaluateElasticEarFlick(elapsed: earFlickAgeL)
+                    : EarMotionSample()
+                let flickR = (earFlickAgeR >= 0.0 && earFlickDelayR <= 0.0)
+                    ? Self.evaluateElasticEarFlick(elapsed: earFlickAgeR)
+                    : EarMotionSample()
+                let listenL = Self.evaluateEarPosture(.listeningForward, time: elapsedTime, isLeft: true)
+                let listenR = Self.evaluateEarPosture(.listeningForward, time: elapsedTime, isLeft: false)
+                let planeL = Self.evaluateEarPosture(.airplaneBack, time: elapsedTime, isLeft: true)
+                let planeR = Self.evaluateEarPosture(.airplaneBack, time: elapsedTime, isLeft: false)
+
+                let postLiftL = listenL.lift * earListenBlend + planeL.lift * earAirplaneBlend
+                let postLiftR = listenR.lift * earListenBlend + planeR.lift * earAirplaneBlend
+                let postTipL  = listenL.tipBend * earListenBlend + planeL.tipBend * earAirplaneBlend
+                let postTipR  = listenR.tipBend * earListenBlend + planeR.tipBend * earAirplaneBlend
+                let postScAL  = 1.0 + (listenL.scaleAlong - 1.0) * earListenBlend + (planeL.scaleAlong - 1.0) * earAirplaneBlend
+                let postScAR  = 1.0 + (listenR.scaleAlong - 1.0) * earListenBlend + (planeR.scaleAlong - 1.0) * earAirplaneBlend
+                let postScXL  = 1.0 + (listenL.scaleAcross - 1.0) * earListenBlend + (planeL.scaleAcross - 1.0) * earAirplaneBlend
+                let postScXR  = 1.0 + (listenR.scaleAcross - 1.0) * earListenBlend + (planeR.scaleAcross - 1.0) * earAirplaneBlend
+
+                // Authentic 3D Real-Kitten Ear Rig:
+                // Hovering near ear tip ("聪明毛") NEVER pins the ear stuck down — it fires full autonomous
+                // unilateral `3D fold down -> 65ms 欻! snap back up -> duang~duang~` flicks that cleanly rebound every time!
+                let smartSenseLiftL = -smartHairHoverL * 0.025
+                let smartSenseLiftR = -smartHairHoverR * 0.025
+
+                let totalLiftL = simd_clamp(earBaseAngleL + postLiftL + smartSenseLiftL + flickL.lift * earFlickGainL + earYawTilt, -0.40, 0.25)
+                let totalLiftR = simd_clamp(earBaseAngleR + postLiftR + smartSenseLiftR + flickR.lift * earFlickGainR - earYawTilt, -0.40, 0.25)
+                let totalTipL  = simd_clamp(postTipL + flickL.tipBend * earFlickGainL, -0.22, 0.20)
+                let totalTipR  = simd_clamp(postTipR + flickR.tipBend * earFlickGainR, -0.22, 0.20)
+                let totalScAL  = simd_clamp(postScAL * flickL.scaleAlong, 0.65, 1.12)
+                let totalScAR  = simd_clamp(postScAR * flickR.scaleAlong, 0.65, 1.12)
+                let totalScXL  = simd_clamp(postScXL * flickL.scaleAcross, 0.92, 1.10)
+                let totalScXR  = simd_clamp(postScXR * flickR.scaleAcross, 0.92, 1.10)
 
                 var earLU = DetachedPartUniforms(
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headAnglePos,
                     bodyVertOffset: netHeadVertOffset,
-                    partPivotX: 0.320, partPivotY: 0.245,
-                    partAngle: simd_clamp(earBaseAngleL + earYawTilt + earPerkL - smoothFlutterL, -0.34, 0.36),
+                    partPivotX: 0.362, partPivotY: 0.206,
+                    partAngle: totalLiftL,
                     parallaxX: headYawPos * 0.0045,
                     parallaxY: headPitchPos * 0.0035 - ahogeWhipPosY * 0.28,
                     nightAmbient: nightAmbientPos,
-                    partAlpha: 1.0
+                    partAlpha: 1.0,
+                    spineX: -0.672, spineY: -0.741,
+                    perpX:   0.741, perpY:  -0.672,
+                    tipBend: totalTipL,
+                    scaleAlong: totalScAL,
+                    scaleAcross: totalScXL
                 )
                 encoder.setFragmentTexture(earLTex, index: 0)
                 encoder.setFragmentBytes(&earLU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
@@ -1271,12 +1502,17 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headAnglePos,
                     bodyVertOffset: netHeadVertOffset,
-                    partPivotX: 0.665, partPivotY: 0.215,
-                    partAngle: simd_clamp(earBaseAngleR + earYawTilt + earPerkR + smoothFlutterR, -0.36, 0.34),
+                    partPivotX: 0.644, partPivotY: 0.191,
+                    partAngle: -totalLiftR,
                     parallaxX: headYawPos * 0.0045,
                     parallaxY: headPitchPos * 0.0035 - ahogeWhipPosY * 0.28,
                     nightAmbient: nightAmbientPos,
-                    partAlpha: 1.0
+                    partAlpha: 1.0,
+                    spineX:  0.618, spineY: -0.786,
+                    perpX:  -0.786, perpY:  -0.618,
+                    tipBend: totalTipR,
+                    scaleAlong: totalScAR,
+                    scaleAcross: totalScXR
                 )
                 encoder.setFragmentTexture(earRTex, index: 0)
                 encoder.setFragmentBytes(&earRU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
@@ -1292,7 +1528,12 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     parallaxX: headYawPos * 0.0050,
                     parallaxY: headPitchPos * 0.0040 - ahogeWhipPosY * 0.55,
                     nightAmbient: nightAmbientPos,
-                    partAlpha: 1.0
+                    partAlpha: 1.0,
+                    spineX: 0.0, spineY: 0.0, // `spine == (0,0)` -> clean rigid ahoge pivot rotation
+                    perpX:  1.0, perpY:  0.0,
+                    tipBend: 0.0,
+                    scaleAlong: 1.0,
+                    scaleAcross: 1.0
                 )
                 encoder.setFragmentTexture(ahogeTex, index: 0)
                 encoder.setFragmentBytes(&ahogeU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
@@ -1729,15 +1970,60 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 }
             }
 
-            // Calm proximity-gated cursor awareness: stays serene while user works elsewhere; politely looks only when mouse lingers nearby!
+            // Calm proximity-gated cursor awareness + Real-Kitten "聪明毛" Unilateral Ear-Tip Proximity Reflex!
             let currentMouse = NSEvent.mouseLocation
             var targetProximity: Float = 0.0
             var mouseDist: Float = 9999.0
-            if let win = hostedView?.window {
+            var targetSmartHoverL: Float = 0.0
+            var targetSmartHoverR: Float = 0.0
+            if let view = hostedView, let win = view.window {
                 mouseDist = Float(hypot(currentMouse.x - win.frame.midX, currentMouse.y - win.frame.midY))
                 targetProximity = smoothstep(240.0, 85.0, mouseDist)
+
+                let ptInWin = win.convertPoint(fromScreen: currentMouse)
+                let ptInView = view.convert(ptInWin, from: nil)
+                if view.bounds.width > 1.0 && view.bounds.height > 1.0 {
+                    let mu = Float(ptInView.x / view.bounds.width)
+                    let mv = Float(1.0 - ptInView.y / view.bounds.height)
+                    // Left ear tip ("左耳聪明毛") around UV (0.242, 0.105), Right ear tip ("右耳聪明毛") around UV (0.728, 0.092)
+                    let dEarL = hypot(mu - 0.242, mv - 0.105)
+                    let dEarR = hypot(mu - 0.728, mv - 0.092)
+                    targetSmartHoverL = smoothstep(0.145, 0.045, dEarL)
+                    targetSmartHoverR = smoothstep(0.145, 0.045, dEarR)
+
+                    let mouseMoveDist = hypot(currentMouse.x - prevMouseLocation.x, currentMouse.y - prevMouseLocation.y)
+                    earTipTriggerCooldownL = max(0.0, earTipTriggerCooldownL - dt)
+                    earTipTriggerCooldownR = max(0.0, earTipTriggerCooldownR - dt)
+                    let nowGrazingL = dEarL < 0.125
+                    let nowGrazingR = dEarR < 0.125
+                    // Authentic Xiaohongshu kitten "聪明毛" reflex:
+                    // Even when your finger/cursor STAYS hovering right near the ear tip ("还没碰到耳朵，它就动起来了!"),
+                    // that single ear reflexively folds down in 3D AND immediately snaps back upright (`欻! duang~duang~`),
+                    // then repeats naturally if you keep hovering or teasing the tuft!
+                    if nowGrazingL && earFlickAgeL < 0.0 && earTipTriggerCooldownL <= 0.0 {
+                        let isTeasing = !wasGrazingEarTipL || mouseMoveDist > 2.0
+                        earTipTriggerCooldownL = isTeasing ? 0.56 : 0.92
+                        receiveEarFlutter(.left)
+                    } else if !nowGrazingL && wasGrazingEarTipL {
+                        // Reset cooldown promptly once cursor leaves so re-approaching triggers immediately!
+                        earTipTriggerCooldownL = min(earTipTriggerCooldownL, 0.16)
+                    }
+                    if nowGrazingR && earFlickAgeR < 0.0 && earTipTriggerCooldownR <= 0.0 {
+                        let isTeasing = !wasGrazingEarTipR || mouseMoveDist > 2.0
+                        earTipTriggerCooldownR = isTeasing ? 0.56 : 0.92
+                        receiveEarFlutter(.right)
+                    } else if !nowGrazingR && wasGrazingEarTipR {
+                        earTipTriggerCooldownR = min(earTipTriggerCooldownR, 0.16)
+                    }
+                    wasGrazingEarTipL = nowGrazingL
+                    wasGrazingEarTipR = nowGrazingR
+                }
             }
             cursorProximityPos += (targetProximity - cursorProximityPos) * min(1.0, dt * 3.2)
+            smartHairHoverL += (targetSmartHoverL - smartHairHoverL) * min(1.0, dt * 16.0)
+            smartHairHoverR += (targetSmartHoverR - smartHairHoverR) * min(1.0, dt * 16.0)
+            smartHairTwitchL *= exp(-dt * 14.0)
+            smartHairTwitchR *= exp(-dt * 14.0)
 
             if hypot(currentMouse.x - prevMouseLocation.x, currentMouse.y - prevMouseLocation.y) > 2.5 {
                 prevMouseLocation = currentMouse
@@ -1826,9 +2112,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             if activeFace == .drowsyFight {
                 let cycle = fmod(elapsedTime * 0.24, 1.0)
                 let droop = (cycle < 0.78) ? pow(cycle / 0.78, 1.35) : (1.0 - (cycle - 0.78) / 0.22)
-                drowsyLidWaveL = droop * 0.28
-                drowsyLidWaveR = droop * 0.24
-                drowsyHeadDip = droop * 0.0036
+                // Gentle sleepy breathing wave (capped <= 0.58 so pupils NEVER disappear into a creepy half-closed slit!)
+                drowsyLidWaveL = droop * 0.10
+                drowsyLidWaveR = droop * 0.09
+                drowsyHeadDip = droop * 0.0030
             }
             rigUpperLidL += (simd_clamp(targetRig.upperLidDropL + drowsyLidWaveL, 0.0, 0.98) - rigUpperLidL) * rigRate
             rigUpperLidR += (simd_clamp(targetRig.upperLidDropR + drowsyLidWaveR, 0.0, 0.98) - rigUpperLidR) * rigRate
@@ -1991,7 +2278,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             strikeVelR += sAccelR * dt
             strikeR = simd_clamp(strikeR + strikeVelR * dt, 0.0, 1.0)
 
-            // Elastic lively cat-ear springs (`ζ ≈ 0.68`, soft tanh saturation in Pass 2 so rapid clicks bounce smoothly without clipping flat!)
+            // Elastic lively cat-ear springs + 4-phase `先下探 → 欻收回 → duang~duang~` flick & `立耳倾听` / `可爱飞机耳` postures!
             let eAccelL = -earPosL * 72.0 - earVelL * 11.5
             earVelL += eAccelL * dt
             earPosL = simd_clamp(earPosL + earVelL * dt, -0.35, 1.80)
@@ -2000,10 +2287,82 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             earVelR += eAccelR * dt
             earPosR = simd_clamp(earPosR + earVelR * dt, -0.35, 1.80)
 
+            if earFlickAgeL >= 0.0 {
+                if earFlickDelayL > 0.0 {
+                    earFlickDelayL = max(0.0, earFlickDelayL - dt)
+                } else {
+                    earFlickAgeL += dt
+                    if earFlickAgeL > Self.elasticEarFlickDuration {
+                        earFlickAgeL = -1.0
+                    }
+                }
+            }
+            if earFlickAgeR >= 0.0 {
+                if earFlickDelayR > 0.0 {
+                    earFlickDelayR = max(0.0, earFlickDelayR - dt)
+                } else {
+                    earFlickAgeR += dt
+                    if earFlickAgeR > Self.elasticEarFlickDuration {
+                        earFlickAgeR = -1.0
+                    }
+                }
+            }
+
+            if flashEarPostureRemaining > 0.0 {
+                flashEarPostureRemaining = max(0.0, flashEarPostureRemaining - dt)
+                if flashEarPostureRemaining <= 0.0 {
+                    let shouldFlick = flickAfterPostureEnds
+                    flashEarPosture = .neutral
+                    flickAfterPostureEnds = false
+                    if shouldFlick {
+                        receiveEarFlutter(.both)
+                    }
+                }
+            }
+
+            // Compute smooth target blends for `listeningForward` (认真倾听) & `airplaneBack` (可爱飞机耳)
+            let isAirplaneFace = (activeFace == .shyBlush || activeFace == .pout || activeFace == .sleepyYawn || activeFace == .drowsyFight)
+            let isListenFace = (activeFace == .curiousFocus || activeFace == .curiousPonder || activeFace == .softSurprised || activeFace == .starryAwe)
+            let wantAirplane: Float
+            let wantListen: Float
+            if flashEarPostureRemaining > 0.0 && flashEarPosture == .airplaneBack {
+                wantAirplane = 1.0
+                wantListen = 0.0
+            } else if flashEarPostureRemaining > 0.0 && flashEarPosture == .listeningForward {
+                wantAirplane = 0.0
+                wantListen = 1.0
+            } else if isAirplaneFace {
+                wantAirplane = (activeFace == .shyBlush || activeFace == .pout) ? 0.90 : 0.72
+                wantListen = 0.0
+            } else if isDropHovering || aiMode == .pondering || aiMode == .scanning || isListenFace {
+                wantAirplane = 0.0
+                wantListen = isDropHovering ? 1.0 : 0.78
+            } else {
+                wantAirplane = 0.0
+                // When mouse lingers warmly near Hakimi (and NOT specifically poking an ear tip), ears smoothly swivel forward to listen!
+                let earTipGuard = 1.0 - max(smartHairHoverL, smartHairHoverR)
+                wantListen = cursorProximityPos * 0.72 * earTipGuard
+            }
+            let postureRate = min(1.0, dt * 6.8)
+            earListenBlend += (wantListen - earListenBlend) * postureRate
+            earAirplaneBlend += (wantAirplane - earAirplaneBlend) * postureRate
+
+            // Natural lively ambient ear habit: crisp `先下探 → 欻收回 → duang~duang~` flicks & occasional cozy airplane/listening ear moments!
             nextEarTwitchCountdown -= dt
             if nextEarTwitchCountdown <= 0 {
-                nextEarTwitchCountdown = Float.random(in: 18.0...32.0)
-                receiveEarFlutter(Bool.random() ? .left : .right)
+                nextEarTwitchCountdown = Float.random(in: 8.5...15.5)
+                let roll = Float.random(in: 0...1)
+                if roll < 0.56 {
+                    receiveEarFlutter(Bool.random() ? .left : .right)
+                } else if roll < 0.80 {
+                    receiveEarFlutter(.both)
+                } else if roll < 0.92 && flashEarPostureRemaining <= 0.0 && aiMode == .none {
+                    // Brief adorable airplane-ear relax -> springy `duang~duang~` pop back up!
+                    receiveFlashEarPosture(.airplaneBack, duration: Float.random(in: 2.0...2.8), flickAfter: true)
+                } else if flashEarPostureRemaining <= 0.0 && aiMode == .none {
+                    // Brief attentive listening-forward ear perk!
+                    receiveFlashEarPosture(.listeningForward, duration: Float.random(in: 2.2...3.0), flickAfter: false)
+                }
             }
 
             keyGlow *= exp(-dt * 7.5)
@@ -2204,6 +2563,8 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             time: Float = 1.2,
             earTiltL: Float? = nil,
             earTiltR: Float? = nil,
+            earSampleL: EarMotionSample? = nil,
+            earSampleR: EarMotionSample? = nil,
             overrideEyeScaleL: Float? = nil,
             overrideEyeScaleR: Float? = nil,
             bgColor: MTLClearColor = MTLClearColorMake(0.08, 0.09, 0.14, 1.0)
@@ -2282,16 +2643,26 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 encoder.setRenderPipelineState(partPipeline)
                 encoder.setFragmentSamplerState(samplerState, index: 0)
 
+                let eSL = earSampleL ?? EarMotionSample(lift: rig.earAngleBiasL + headYaw * 0.030)
+                let eSR = earSampleR ?? EarMotionSample(lift: rig.earAngleBiasR - headYaw * 0.030)
+                let effAngleL = earTiltL ?? eSL.lift
+                let effAngleR = earTiltR ?? (-eSR.lift)
+
                 var earLU = DetachedPartUniforms(
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headTilt,
                     bodyVertOffset: -proofBreath,
-                    partPivotX: 0.320, partPivotY: 0.245,
-                    partAngle: earTiltL ?? (rig.earAngleBiasL + headYaw * 0.032),
+                    partPivotX: 0.362, partPivotY: 0.206,
+                    partAngle: effAngleL,
                     parallaxX: headYaw * 0.0045,
                     parallaxY: headPitch * 0.0035,
                     nightAmbient: 0.0,
-                    partAlpha: 1.0
+                    partAlpha: 1.0,
+                    spineX: -0.672, spineY: -0.741,
+                    perpX:   0.741, perpY:  -0.672,
+                    tipBend: eSL.tipBend,
+                    scaleAlong: eSL.scaleAlong,
+                    scaleAcross: eSL.scaleAcross
                 )
                 encoder.setFragmentTexture(earLTex, index: 0)
                 encoder.setFragmentBytes(&earLU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
@@ -2301,12 +2672,17 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     neckPivotX: 0.505, neckPivotY: 0.575,
                     headTiltAngle: headTilt,
                     bodyVertOffset: -proofBreath,
-                    partPivotX: 0.665, partPivotY: 0.215,
-                    partAngle: earTiltR ?? (rig.earAngleBiasR + headYaw * 0.032),
+                    partPivotX: 0.644, partPivotY: 0.191,
+                    partAngle: effAngleR,
                     parallaxX: headYaw * 0.0045,
                     parallaxY: headPitch * 0.0035,
                     nightAmbient: 0.0,
-                    partAlpha: 1.0
+                    partAlpha: 1.0,
+                    spineX:  0.618, spineY: -0.786,
+                    perpX:  -0.786, perpY:  -0.618,
+                    tipBend: eSR.tipBend,
+                    scaleAlong: eSR.scaleAlong,
+                    scaleAcross: eSR.scaleAcross
                 )
                 encoder.setFragmentTexture(earRTex, index: 0)
                 encoder.setFragmentBytes(&earRU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
@@ -2321,7 +2697,12 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     parallaxX: headYaw * 0.0050,
                     parallaxY: headPitch * 0.0040,
                     nightAmbient: 0.0,
-                    partAlpha: 1.0
+                    partAlpha: 1.0,
+                    spineX: 0.0, spineY: 0.0,
+                    perpX:  1.0, perpY:  0.0,
+                    tipBend: 0.0,
+                    scaleAlong: 1.0,
+                    scaleAcross: 1.0
                 )
                 encoder.setFragmentTexture(ahogeTex, index: 0)
                 encoder.setFragmentBytes(&ahogeU, length: MemoryLayout<DetachedPartUniforms>.stride, index: 0)
@@ -2529,6 +2910,13 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float parallaxY;
             float nightAmbient;
             float partAlpha;
+            float spineX;
+            float spineY;
+            float perpX;
+            float perpY;
+            float tipBend;
+            float scaleAlong;
+            float scaleAcross;
         };
 
         struct CharacterUniforms {
@@ -2613,7 +3001,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             return tailTex.sample(samp, in.uv);
         }
 
-        // --- PASS 2: Skull-Locked Detached Cat Ears & Top Ahoge BEHIND Head Crown ---
+        // --- PASS 2: Crown-Locked Non-Linear Live2D Cat-Ear Hinge Deformer & Top Ahoge BEHIND Head Crown ---
         fragment float4 detachedPartFragment(
             VertexOut in [[stage_in]],
             texture2d<float> partTex [[texture(0)]],
@@ -2629,16 +3017,89 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             float2 relN = uv - neck;
             float2 headUV = neck + float2(relN.x * cn + relN.y * sn, -relN.x * sn + relN.y * cn);
 
-            // 2. Subtle skull-locked parallax + independent part pivot rotation!
+            // 2. Subtle skull-locked parallax
             headUV -= float2(p.parallaxX, p.parallaxY);
             float2 pivot = float2(p.partPivotX, p.partPivotY);
-            float cp = cos(p.partAngle);
-            float sp = sin(p.partAngle);
             float2 relP = headUV - pivot;
-            float2 sampleUV = pivot + float2(relP.x * cp + relP.y * sp, -relP.x * sp + relP.y * cp);
+
+            float2 sampleUV;
+            float cupShade = 0.0;
+            float2 spine = float2(p.spineX, p.spineY);
+            if (dot(spine, spine) < 0.1) {
+                // Clean rigid pivot rotation (used for top ahoge curl)
+                float cp = cos(p.partAngle);
+                float sp = sin(p.partAngle);
+                sampleUV = pivot + float2(relP.x * cp + relP.y * sp, -relP.x * sp + relP.y * cp);
+            } else {
+                // TRUE 3D PERSPECTIVE CAT-EAR FOLD & EAR-CUP SWIVEL RIG:
+                // Unlike flat 2D windshield-wiper rotation, real kitten ears simultaneously:
+                //   1) Pitch & roll outward/downward along the curved skull (`partAngle` + `arcGlide`),
+                //   2) Foreshorten ~30% in 3D depth along the ear spine (`scaleAlong -> 0.68`) so the top ridge flattens horizontal,
+                //   3) Swivel their 3D ear cone around the spine axis (`sWarped = pow(s, 1 - fold*0.56 + open*0.28)`):
+                //      - Folding down/back (`fold -> 1`): sleek purple ear-back ridge rolls FORWARD over the narrowing pink ear cup + soft 3D shadow!
+                //      - Listening forward (`open -> 1`): pink inner ear cup & white fluff open WIDE toward the viewer!
+                float2 perp = float2(p.perpX, p.perpY);
+                float signedLift = (p.spineX < 0.0) ? p.partAngle : -p.partAngle;
+                float droop = max(0.0, -signedLift);
+                float perk  = max(0.0,  signedLift);
+                float fold  = saturate(droop / 0.34);
+                float open  = saturate(perk  / 0.21);
+
+                // Subtle anatomical skull-arc glide seating the deeply overpainted ear root flush behind the head crown
+                float2 arcGlide = spine * (droop * 0.022 - perk * 0.008) + perp * (droop * 0.014 - perk * 0.006);
+                float2 seatedRel = relP + arcGlide;
+
+                // Stage 1: Whole-ear base rotation around skull socket pivot (100% cohesive lower + upper ear!)
+                float cp = cos(p.partAngle);
+                float sp = sin(p.partAngle);
+                float2 rotRel = float2(seatedRel.x * cp + seatedRel.y * sp, -seatedRel.x * sp + seatedRel.y * cp);
+
+                // Stage 2: 3D Depth Pitch Foreshortening + Conical Ear-Cup Swivel + Subtle Plush Tip Follow-Through
+                float rotAlong  = dot(rotRel, spine);
+                float rotAcross = dot(rotRel, perp);
+                float2 sampleRel = rotRel;
+                if (fold > 0.005 || open > 0.005 || abs(p.tipBend) > 0.001 || abs(p.scaleAlong - 1.0) > 0.001 || abs(p.scaleAcross - 1.0) > 0.001) {
+                    float scA = max(0.62, p.scaleAlong);
+                    float scX = max(0.84, p.scaleAcross);
+                    float bodyW = smoothstep(-0.028, 0.018, rotAlong);
+                    float effAlong  = mix(1.0, scA, bodyW);
+                    float effAcross = mix(1.0, scX, bodyW);
+
+                    // 3D depth foreshortening along ear spine (`rotAlong / effAlong`)
+                    float mappedAlong = rotAlong / effAlong;
+                    float baseAcross  = rotAcross / effAcross;
+
+                    // Boundary-preserving 3D conical ear-cup swivel strictly inside the opaque ear interior:
+                    // Left & right exact measured interior bounds (keeping dark ink outlines 100% razor-sharp & gap-free!)
+                    bool isLeftEar = (p.spineX < 0.0);
+                    float hNorm = clamp(mappedAlong / 0.150, 0.0, 1.0);
+                    float aLo = isLeftEar ? mix(-0.135, -0.052, hNorm) : mix(-0.110, -0.018, hNorm);
+                    float aHi = isLeftEar ? mix( 0.066, -0.008, hNorm) : mix( 0.075,  0.000, hNorm);
+                    float span = max(0.022, aHi - aLo);
+                    float s = clamp((baseAcross - aLo) / span, 0.0, 1.0);
+                    float swivelPow = max(0.36, 1.0 - fold * 0.58 + open * 0.30);
+                    float sWarped = pow(s, swivelPow);
+                    float rolledAcross = aLo + sWarped * span;
+                    float insideCone = smoothstep(0.0, 0.012, baseAcross - aLo) * smoothstep(0.0, 0.012, aHi - baseAcross);
+                    float finalAcross = mix(baseAcross, rolledAcross, bodyW * insideCone);
+
+                    // Subtle crisp plush tip follow-through strictly toward the upper half of the ear
+                    float tipW = pow(smoothstep(0.040, 0.165, mappedAlong), 1.45);
+                    finalAcross -= p.tipBend * 0.016 * tipW;
+
+                    // Soft warm 3D interior fold occlusion inside the closing pink ear cup
+                    cupShade = fold * (1.0 - smoothstep(0.18, 0.76, s)) * bodyW * insideCone * 0.15;
+
+                    sampleRel = spine * mappedAlong + perp * finalAcross;
+                }
+                sampleUV = pivot + sampleRel;
+            }
 
             float4 col = partTex.sample(samp, sampleUV) * p.partAlpha;
             if (col.a < 0.003) { return float4(0.0); }
+            if (cupShade > 0.002) {
+                col.rgb *= float3(1.0 - cupShade * 0.65, 1.0 - cupShade * 1.05, 1.0 - cupShade * 0.35);
+            }
             if (p.nightAmbient > 0.005) {
                 col.rgb = mix(col.rgb, col.rgb * float3(0.90, 0.92, 1.04), p.nightAmbient * 0.34);
             }
@@ -2852,7 +3313,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                         }
                     }
 
-                    // 7b. Exact-Original-Color Clipped Irises (`R` channel at `y > 0.406`) — ZERO white fog washout, ZERO double lid shadow!
+                    // 7b. Exact-Original-Color Clipped Irises (`R` channel at `y > 0.406`) — with Natural Lid-Coupled Pupil Descent (ZERO "鬼迷日眼/翻白眼"!)
                     if (u.useParametricEyeRig > 0.5 && sampleUV.y > 0.406) {
                         float eyeAp = faceRigMask.r;
                         if (eyeAp > 0.02) {
@@ -2860,11 +3321,21 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                             float2 irisCenter = isL ? float2(0.439, 0.461) : float2(0.613, 0.453);
                             float3 scleraRGB = scleraTex.sample(samp, sampleUV).rgb;
 
-                            // Natural anatomically bounded gaze shift (`±0.0105 X / ±0.0068 Y`) + gentle pupil scale!
-                            float2 gazeShift = float2(u.lookX * 0.0105, u.lookY * 0.0068);
+                            // Couple iris smoothly DOWNWARD with lowering upper eyelid (`drowsyFight` / `halfLidded` / blink)
+                            // so the dark pupil & sparkling catchlight stay centered in the narrowed eye opening instead of getting swallowed!
+                            float eyeSc = isL ? u.eyeScaleL : u.eyeScaleR;
+                            float blinkAmt = saturate((1.0 - eyeSc) / 0.84);
+                            float rawDrop = isL ? u.upperLidDropL : u.upperLidDropR;
+                            float lidDrop = mix(rawDrop, 0.96, blinkAmt);
+                            float lidFollowY = lidDrop * 0.0135;
+
+                            // Natural anatomically bounded gaze shift (`±0.0105 X / ±0.0068 Y`) + coupled lid descent + gentle pupil scale!
+                            float2 gazeShift = float2(u.lookX * 0.0105, u.lookY * 0.0068 + lidFollowY);
                             float2 shifted = sampleUV - gazeShift;
                             float pScale = clamp(u.pupilScale, 0.92, 1.12);
-                            float2 irisUV = irisCenter + (shifted - irisCenter) / pScale;
+                            float lidSquishY = 1.0 - lidDrop * 0.14;
+                            float2 irisRel = (shifted - irisCenter);
+                            float2 irisUV = irisCenter + float2(irisRel.x / pScale, irisRel.y / max(0.75, pScale * lidSquishY));
                             float4 irisSample = irisesTex.sample(samp, irisUV);
 
                             // Pure artist-exact composite: 100% original vivid ruby-magenta & honey-amber colors preserved verbatim!
