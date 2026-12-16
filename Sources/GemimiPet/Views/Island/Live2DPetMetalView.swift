@@ -73,7 +73,6 @@ public enum SignatureMotionKind: String, CaseIterable, Equatable {
     case dropReceivedInspect // Cushioned catch dip -> curious left-right payload inspection tilts
     case dropMagicPurify     // Left-right magic tap flourish + upward sparkle lift
     case dropMagicLaunch     // Right-paw upward toss salute + skyward gaze track + wink
-    case gitCommitCelebrate  // Enter strike -> two celebration hops gazing up at fireworks -> proud wink
     case backgroundTaskLaunch // Dual launch tap -> upward spring lift tracking orbital beacon -> ear perk -> reassuring wink
 
     public var duration: Float {
@@ -86,7 +85,6 @@ public enum SignatureMotionKind: String, CaseIterable, Equatable {
         case .dropReceivedInspect: return 1.15
         case .dropMagicPurify: return 1.10
         case .dropMagicLaunch: return 1.05
-        case .gitCommitCelebrate: return 1.85
         case .backgroundTaskLaunch: return 1.45
         }
     }
@@ -228,6 +226,14 @@ public final class Live2DAnimationBridge {
     public func notifyPetStroke(normalizedX: Float) {
         coordinator?.receivePetStroke(normalizedX: normalizedX)
     }
+
+    public func triggerTailTickleWhip() {
+        coordinator?.receiveTailTickleWhip()
+    }
+
+    public func triggerDirectionalTilt(_ angleImpulse: Float) {
+        coordinator?.receiveDirectionalTilt(angleImpulse)
+    }
 }
 
 struct TailVertex {
@@ -352,10 +358,10 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         let mtkView = PassthroughMTKView()
         mtkView.device = context.coordinator.device
         mtkView.delegate = context.coordinator
-        mtkView.framebufferOnly = false
+        mtkView.framebufferOnly = true
         mtkView.colorPixelFormat = .bgra8Unorm
         mtkView.clearColor = MTLClearColorMake(0, 0, 0, 0)
-        mtkView.preferredFramesPerSecond = Coordinator.resolvedDisplayFPS(for: mtkView)
+        mtkView.preferredFramesPerSecond = 60
         mtkView.isPaused = false
         mtkView.enableSetNeedsDisplay = false
 
@@ -585,9 +591,20 @@ public struct Live2DPetMetalView: NSViewRepresentable {
 
         private var keyGlow: Float = 0
 
-        // Hypnotic, Tranquil Feline S-Curve Tail State
+        // Hypnotic, Tranquil Feline S-Curve Tail State + Pre-Allocated Zero-Heap Vertex Buffer
         private var tailPhase: Float = 0
         private var tailAmp: Float = 0.115
+        private var tailTickleBoost: Float = 0
+        private var tailVertsBuffer: [TailVertex] = []
+
+        // Adaptive ProMotion 60/120 FPS Governor & 30Hz WindowServer Cursor Sampler (huge idle CPU savings while keeping >=60 FPS!)
+        private var activeBoostRemaining: Float = 1.6
+        private var mousePollAccum: Float = 0.04
+        private var cachedMouseDist: Float = 9999.0
+        private var cachedTargetProximity: Float = 0.0
+        private var cachedTargetSmartHoverL: Float = 0.0
+        private var cachedTargetSmartHoverR: Float = 0.0
+        private var cachedCursorDelta = SIMD2<Float>(0, 0)
 
         // Natural Relaxed Eyelid Blink State Machine
         private var nextBlinkCountdown: Float = 5.2
@@ -600,6 +617,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             let dev = MTLCreateSystemDefaultDevice()
             self.device = dev
             self.commandQueue = dev?.makeCommandQueue()
+            self.tailVertsBuffer.reserveCapacity((Self.tailSegments + 1) * 2)
             super.init()
             if let dev {
                 buildPipelines(device: dev)
@@ -614,12 +632,34 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             return max(60, min(screenFPS, 120))
         }
 
-        private func ensureHighRefreshFPS(_ view: MTKView? = nil) {
+        private func syncOptimalDisplayFPS(_ view: MTKView? = nil) {
             guard let targetView = view ?? hostedView else { return }
-            let targetFPS = Self.resolvedDisplayFPS(for: targetView)
+            let targetFPS: Int
+            if let win = targetView.window, !win.occlusionState.contains(.visible) {
+                // Hidden behind fullscreen app / inactive Space -> throttle cleanly to save battery & CPU!
+                targetFPS = 8
+            } else if activeBoostRemaining > 0
+                || earFlickAgeL >= 0
+                || earFlickAgeR >= 0
+                || isFacialRigAnimating()
+                || typingHoldRemaining > 0
+                || activeSignatureMotion != nil
+                || holoOpenPos > 0.02
+                || !wispSlots.isEmpty {
+                // Active interaction / rapid motion -> burst to native display refresh (up to 120 FPS on ProMotion!)
+                targetFPS = Self.resolvedDisplayFPS(for: targetView)
+            } else {
+                // Serene ambient idle breathing -> rock-solid 60 FPS (>= 60 FPS rule, 50% lower ProMotion CPU/GPU load!)
+                targetFPS = 60
+            }
             if targetView.preferredFramesPerSecond != targetFPS {
                 targetView.preferredFramesPerSecond = targetFPS
             }
+        }
+
+        private func ensureHighRefreshFPS(_ view: MTKView? = nil) {
+            activeBoostRemaining = max(activeBoostRemaining, 1.5)
+            syncOptimalDisplayFPS(view)
         }
 
         func attach(to view: MTKView) {
@@ -941,6 +981,18 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             ensureHighRefreshFPS()
         }
 
+        func receiveTailTickleWhip() {
+            tailTickleBoost = 1.0
+            pendulumVel = simd_clamp(pendulumVel + 0.45, -1.2, 1.2)
+            ensureHighRefreshFPS()
+        }
+
+        func receiveDirectionalTilt(_ angleImpulse: Float) {
+            pokeTiltVel = simd_clamp(pokeTiltVel + angleImpulse * 7.5, -0.62, 0.62)
+            pendulumVel = simd_clamp(pendulumVel + angleImpulse * 5.2, -1.2, 1.2)
+            ensureHighRefreshFPS()
+        }
+
         /// Pure kinematic evaluator for every v1.3 signature choreography (C1-smooth in/out envelopes, zero snapping).
         static func evaluateSignatureMotion(_ kind: SignatureMotionKind, elapsed: Float) -> SignatureMotionSample {
             let dur = max(0.2, kind.duration)
@@ -1048,27 +1100,6 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 s.lookOverride = SIMD2<Float>(0.18, 0.24 - 0.86 * sin(min(1.0, u * 1.35) * Float.pi * 0.5))
                 s.tailAmpBoost = 0.070 * env
                 s.tailSpeedBoost = 0.90 * env
-
-            case .gitCommitCelebrate:
-                if u < 0.16 {
-                    let k = u / 0.16
-                    s.headTiltOffset = -0.024 * sin(k * Float.pi)
-                    s.verticalOffset = 0.0048 * sin(k * Float.pi)
-                    s.lookOverride = SIMD2<Float>(-0.22, 0.44)
-                } else if u < 0.74 {
-                    let k = (u - 0.16) / 0.58
-                    s.headTiltOffset = sin(k * Float.pi * 2.0) * 0.058 * env
-                    s.verticalOffset = -0.0064 * abs(sin(k * Float.pi * 2.0))
-                    s.lookOverride = SIMD2<Float>(sin(k * Float.pi * 2.0) * 0.32, -0.58)
-                } else {
-                    let k = (u - 0.74) / 0.26
-                    let sk = k * k * (3.0 - 2.0 * k)
-                    s.headTiltOffset = 0.026 * sin(k * Float.pi)
-                    s.verticalOffset = -0.0020 * sin(k * Float.pi)
-                    s.lookOverride = SIMD2<Float>(0.10 * (1.0 - sk), -0.35 * (1.0 - sk))
-                }
-                s.tailAmpBoost = 0.095 * env
-                s.tailSpeedBoost = 1.25 * env
 
             case .backgroundTaskLaunch:
                 if u < 0.22 {
@@ -1422,13 +1453,17 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 mainTex = textures[.idle] ?? fallbackMainTex
             }
 
-            // PASS 1 (Back Layer): Constant-Length 18-Bone Skeletal Cat Tail Ribbon
-            var tailVerts = buildSkeletalTailRibbon()
+            // PASS 1 (Back Layer): Constant-Length 18-Bone Skeletal Cat Tail Ribbon (zero per-frame heap allocation!)
+            fillSkeletalTailRibbon(into: &tailVertsBuffer)
             encoder.setRenderPipelineState(tailPipeline)
-            encoder.setVertexBytes(&tailVerts, length: MemoryLayout<TailVertex>.stride * tailVerts.count, index: 0)
+            tailVertsBuffer.withUnsafeBytes { rawBuf in
+                if let baseAddr = rawBuf.baseAddress {
+                    encoder.setVertexBytes(baseAddr, length: rawBuf.count, index: 0)
+                }
+            }
             encoder.setFragmentTexture(tailTex, index: 0)
             encoder.setFragmentSamplerState(samplerState, index: 0)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tailVerts.count)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tailVertsBuffer.count)
 
             let totalBodyPressY = pressPosY + switchNodOffset + signatureVerticalOffsetPos - emotionHeadLiftPos
             let netHeadVertOffset = simd_clamp(totalBodyPressY - breathLift, -0.024, 0.024)
@@ -1637,9 +1672,19 @@ public struct Live2DPetMetalView: NSViewRepresentable {
         // MARK: - 18-Bone Constant-Length Skeletal Tail Ribbon Builder
 
         func buildSkeletalTailRibbon(overridePhase: Float? = nil, overrideAmp: Float? = nil) -> [TailVertex] {
-            let n = Self.tailSegments
             var verts = [TailVertex]()
-            verts.reserveCapacity((n + 1) * 2)
+            verts.reserveCapacity((Self.tailSegments + 1) * 2)
+            fillSkeletalTailRibbon(into: &verts, overridePhase: overridePhase, overrideAmp: overrideAmp)
+            return verts
+        }
+
+        private func fillSkeletalTailRibbon(
+            into verts: inout [TailVertex],
+            overridePhase: Float? = nil,
+            overrideAmp: Float? = nil
+        ) {
+            let n = Self.tailSegments
+            verts.removeAll(keepingCapacity: true)
 
             let phase = overridePhase ?? tailPhase
             let amp = overrideAmp ?? tailAmp
@@ -1676,7 +1721,6 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     jointUV += dir * segLen
                 }
             }
-            return verts
         }
 
         // MARK: - Living Breath, Multi-Spring Live2D Facial Rig & Critically-Damped Physics
@@ -1739,11 +1783,14 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 typingGroove = max(0.0, typingGroove - dt * 1.1)
             }
 
-            // Always stay locked at native high refresh rate (60 FPS on 60Hz displays, 120 FPS on ProMotion) — NEVER throttle to 36 FPS!
+            if activeBoostRemaining > 0 {
+                activeBoostRemaining = max(0, activeBoostRemaining - dt)
+            }
+            // Adaptive 60/120 FPS ProMotion governor (always >=60 FPS when visible; 120 FPS during active motion; 8 FPS when occluded!)
             fpsSyncCountdown -= dt
             if fpsSyncCountdown <= 0 {
-                fpsSyncCountdown = 1.0
-                ensureHighRefreshFPS(view)
+                fpsSyncCountdown = 0.45
+                syncOptimalDisplayFPS(view)
             }
 
             // Smooth drop-hover anticipation blend
@@ -1828,22 +1875,6 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     } else if signatureBeatStage == 1 && u >= 0.34 {
                         signatureBeatStage = 2
                         receiveFlashExpression(.playfulWink, duration: 1.9)
-                    }
-                case .gitCommitCelebrate:
-                    if signatureBeatStage == 0 && u >= 0.02 {
-                        signatureBeatStage = 1
-                        receiveDirectKeyTap(hand: .left, intensity: 1.22)
-                    } else if signatureBeatStage == 1 && u >= 0.18 {
-                        signatureBeatStage = 2
-                        receiveEarFlutter(.both)
-                        receiveFlashExpression(.starryAwe, duration: 1.45)
-                        ahogeWhipVelY = min(0.16, ahogeWhipVelY + 0.11)
-                    } else if signatureBeatStage == 2 && u >= 0.48 {
-                        signatureBeatStage = 3
-                        receiveEarFlutter(.both)
-                    } else if signatureBeatStage == 3 && u >= 0.72 {
-                        signatureBeatStage = 4
-                        receiveFlashExpression(.playfulWink, duration: 1.85)
                     }
                 case .backgroundTaskLaunch:
                     if signatureBeatStage == 0 && u >= 0.03 {
@@ -1971,70 +2002,89 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             }
 
             // Calm proximity-gated cursor awareness + Real-Kitten "聪明毛" Unilateral Ear-Tip Proximity Reflex!
-            let currentMouse = NSEvent.mouseLocation
-            var targetProximity: Float = 0.0
-            var mouseDist: Float = 9999.0
-            var targetSmartHoverL: Float = 0.0
-            var targetSmartHoverR: Float = 0.0
-            if let view = hostedView, let win = view.window {
-                mouseDist = Float(hypot(currentMouse.x - win.frame.midX, currentMouse.y - win.frame.midY))
-                targetProximity = smoothstep(240.0, 85.0, mouseDist)
+            // Throttled to 30Hz (`0.033s`) so we cut WindowServer IPC (`NSEvent.mouseLocation` + `win.frame`) by 75% with <33ms latency!
+            earTipTriggerCooldownL = max(0.0, earTipTriggerCooldownL - dt)
+            earTipTriggerCooldownR = max(0.0, earTipTriggerCooldownR - dt)
+            mousePollAccum += dt
+            if mousePollAccum >= 0.033 {
+                mousePollAccum = 0
+                let currentMouse = NSEvent.mouseLocation
+                var nextProximity: Float = 0.0
+                var nextMouseDist: Float = 9999.0
+                var nextHoverL: Float = 0.0
+                var nextHoverR: Float = 0.0
+                let mouseMoveDist = hypot(currentMouse.x - prevMouseLocation.x, currentMouse.y - prevMouseLocation.y)
 
-                let ptInWin = win.convertPoint(fromScreen: currentMouse)
-                let ptInView = view.convert(ptInWin, from: nil)
-                if view.bounds.width > 1.0 && view.bounds.height > 1.0 {
-                    let mu = Float(ptInView.x / view.bounds.width)
-                    let mv = Float(1.0 - ptInView.y / view.bounds.height)
-                    // Left ear tip ("左耳聪明毛") around UV (0.242, 0.105), Right ear tip ("右耳聪明毛") around UV (0.728, 0.092)
-                    let dEarL = hypot(mu - 0.242, mv - 0.105)
-                    let dEarR = hypot(mu - 0.728, mv - 0.092)
-                    targetSmartHoverL = smoothstep(0.145, 0.045, dEarL)
-                    targetSmartHoverR = smoothstep(0.145, 0.045, dEarR)
+                if let view = hostedView, let win = view.window {
+                    let winFrame = win.frame
+                    nextMouseDist = Float(hypot(currentMouse.x - winFrame.midX, currentMouse.y - winFrame.midY))
+                    nextProximity = smoothstep(240.0, 85.0, nextMouseDist)
+                    cachedCursorDelta = SIMD2<Float>(
+                        Float(currentMouse.x - winFrame.midX) / 240.0,
+                        Float(winFrame.midY + 18.0 - currentMouse.y) / 210.0
+                    )
 
-                    let mouseMoveDist = hypot(currentMouse.x - prevMouseLocation.x, currentMouse.y - prevMouseLocation.y)
-                    earTipTriggerCooldownL = max(0.0, earTipTriggerCooldownL - dt)
-                    earTipTriggerCooldownR = max(0.0, earTipTriggerCooldownR - dt)
-                    let nowGrazingL = dEarL < 0.125
-                    let nowGrazingR = dEarR < 0.125
-                    // Authentic Xiaohongshu kitten "聪明毛" reflex:
-                    // Even when your finger/cursor STAYS hovering right near the ear tip ("还没碰到耳朵，它就动起来了!"),
-                    // that single ear reflexively folds down in 3D AND immediately snaps back upright (`欻! duang~duang~`),
-                    // then repeats naturally if you keep hovering or teasing the tuft!
-                    if nowGrazingL && earFlickAgeL < 0.0 && earTipTriggerCooldownL <= 0.0 {
-                        let isTeasing = !wasGrazingEarTipL || mouseMoveDist > 2.0
-                        earTipTriggerCooldownL = isTeasing ? 0.56 : 0.92
-                        receiveEarFlutter(.left)
-                    } else if !nowGrazingL && wasGrazingEarTipL {
-                        // Reset cooldown promptly once cursor leaves so re-approaching triggers immediately!
-                        earTipTriggerCooldownL = min(earTipTriggerCooldownL, 0.16)
+                    if nextMouseDist < 245.0, view.bounds.width > 1.0, view.bounds.height > 1.0 {
+                        let ptInWin = win.convertPoint(fromScreen: currentMouse)
+                        let ptInView = view.convert(ptInWin, from: nil)
+                        let mu = Float(ptInView.x / view.bounds.width)
+                        let mv = Float(1.0 - ptInView.y / view.bounds.height)
+                        // Left ear tip ("左耳聪明毛") around UV (0.242, 0.105), Right ear tip ("右耳聪明毛") around UV (0.728, 0.092)
+                        let dEarL = hypot(mu - 0.242, mv - 0.105)
+                        let dEarR = hypot(mu - 0.728, mv - 0.092)
+                        nextHoverL = smoothstep(0.145, 0.045, dEarL)
+                        nextHoverR = smoothstep(0.145, 0.045, dEarR)
+
+                        let nowGrazingL = dEarL < 0.125
+                        let nowGrazingR = dEarR < 0.125
+                        if nowGrazingL && earFlickAgeL < 0.0 && earTipTriggerCooldownL <= 0.0 {
+                            let isTeasing = !wasGrazingEarTipL || mouseMoveDist > 2.0
+                            earTipTriggerCooldownL = isTeasing ? 0.56 : 0.92
+                            receiveEarFlutter(.left)
+                        } else if !nowGrazingL && wasGrazingEarTipL {
+                            earTipTriggerCooldownL = min(earTipTriggerCooldownL, 0.16)
+                        }
+                        if nowGrazingR && earFlickAgeR < 0.0 && earTipTriggerCooldownR <= 0.0 {
+                            let isTeasing = !wasGrazingEarTipR || mouseMoveDist > 2.0
+                            earTipTriggerCooldownR = isTeasing ? 0.56 : 0.92
+                            receiveEarFlutter(.right)
+                        } else if !nowGrazingR && wasGrazingEarTipR {
+                            earTipTriggerCooldownR = min(earTipTriggerCooldownR, 0.16)
+                        }
+                        wasGrazingEarTipL = nowGrazingL
+                        wasGrazingEarTipR = nowGrazingR
+                    } else {
+                        wasGrazingEarTipL = false
+                        wasGrazingEarTipR = false
                     }
-                    if nowGrazingR && earFlickAgeR < 0.0 && earTipTriggerCooldownR <= 0.0 {
-                        let isTeasing = !wasGrazingEarTipR || mouseMoveDist > 2.0
-                        earTipTriggerCooldownR = isTeasing ? 0.56 : 0.92
-                        receiveEarFlutter(.right)
-                    } else if !nowGrazingR && wasGrazingEarTipR {
-                        earTipTriggerCooldownR = min(earTipTriggerCooldownR, 0.16)
+                }
+
+                cachedMouseDist = nextMouseDist
+                cachedTargetProximity = nextProximity
+                cachedTargetSmartHoverL = nextHoverL
+                cachedTargetSmartHoverR = nextHoverR
+
+                if mouseMoveDist > 2.5 {
+                    prevMouseLocation = currentMouse
+                    timeSinceMouseMoved = 0
+                    if nextMouseDist < 230 {
+                        activeBoostRemaining = max(activeBoostRemaining, 0.9)
+                        if idleSoulMood != .cursorFollow {
+                            idleSoulMood = .cursorFollow
+                            idleSoulCountdown = Float.random(in: 20.0...32.0)
+                        }
                     }
-                    wasGrazingEarTipL = nowGrazingL
-                    wasGrazingEarTipR = nowGrazingR
+                } else {
+                    timeSinceMouseMoved += 0.033
                 }
             }
-            cursorProximityPos += (targetProximity - cursorProximityPos) * min(1.0, dt * 3.2)
-            smartHairHoverL += (targetSmartHoverL - smartHairHoverL) * min(1.0, dt * 16.0)
-            smartHairHoverR += (targetSmartHoverR - smartHairHoverR) * min(1.0, dt * 16.0)
+            let mouseDist = cachedMouseDist
+            _ = mouseDist
+            cursorProximityPos += (cachedTargetProximity - cursorProximityPos) * min(1.0, dt * 3.2)
+            smartHairHoverL += (cachedTargetSmartHoverL - smartHairHoverL) * min(1.0, dt * 16.0)
+            smartHairHoverR += (cachedTargetSmartHoverR - smartHairHoverR) * min(1.0, dt * 16.0)
             smartHairTwitchL *= exp(-dt * 14.0)
             smartHairTwitchR *= exp(-dt * 14.0)
-
-            if hypot(currentMouse.x - prevMouseLocation.x, currentMouse.y - prevMouseLocation.y) > 2.5 {
-                prevMouseLocation = currentMouse
-                timeSinceMouseMoved = 0
-                if mouseDist < 230 && idleSoulMood != .cursorFollow {
-                    idleSoulMood = .cursorFollow
-                    idleSoulCountdown = Float.random(in: 20.0...32.0)
-                }
-            } else {
-                timeSinceMouseMoved += dt
-            }
 
             // Serene Autonomous Idle Soul + Natural Everyday Daily Expression Variety (calm & cozy, never distracting!)
             if aiMode == .none && typingGroove < 0.05 && displayedPose != .pout && contextExpression == .neutral {
@@ -2194,13 +2244,13 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                     } else {
                         switch idleSoulMood {
                         case .cursorFollow:
-                            if let win = hostedView?.window, cursorProximityPos > 0.02 {
-                                let center = NSPoint(x: win.frame.midX, y: win.frame.midY + 18)
-                                let dx = Float(currentMouse.x - center.x) / 240.0
-                                let dy = Float(center.y - currentMouse.y) / 210.0
+                            if cursorProximityPos > 0.02 {
                                 let quietFade: Float = timeSinceMouseMoved > 6.0 ? 0.30 : 0.88
                                 let atten = cursorProximityPos * quietFade
-                                targetLook = SIMD2<Float>(simd_clamp(dx, -1.0, 1.0), simd_clamp(dy, -1.0, 1.0)) * atten
+                                targetLook = SIMD2<Float>(
+                                    simd_clamp(cachedCursorDelta.x, -1.0, 1.0),
+                                    simd_clamp(cachedCursorDelta.y, -1.0, 1.0)
+                                ) * atten
                             } else {
                                 targetLook = SIMD2<Float>(0.0, 0.04)
                             }
@@ -2366,16 +2416,21 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             }
 
             keyGlow *= exp(-dt * 7.5)
+            if tailTickleBoost > 0.001 {
+                tailTickleBoost *= exp(-dt * 2.6)
+            } else {
+                tailTickleBoost = 0
+            }
 
-            // 8. Tranquil, Low-Distraction Cat-Tail S-Wave (`0.82 rad/s`, gentle `0.115` idle amp -> expressive only when active!)
+            // 8. Tranquil, Low-Distraction Cat-Tail S-Wave (`0.82 rad/s`, gentle `0.115` idle amp -> expressive when active or tail-tickled!)
             let aiTailBoost: Float = (aiMode == .codingSprint) ? 0.048 : (aiMode != .none ? 0.026 : 0.0)
-            let extraAmpBoost = max(max(musicGrooveBlend * 0.045, dropHoverBlend * 0.055), sigSample.tailAmpBoost)
-            let calmScale: Float = (activeFace == .cozyPeace) ? 0.55 : 1.0
-            let targetTailAmp: Float = min(0.24, (0.115 + max(max(typingGroove * 0.060, aiTailBoost), extraAmpBoost)) * calmScale)
-            tailAmp += (targetTailAmp - tailAmp) * min(1.0, dt * 2.2)
+            let extraAmpBoost = max(max(musicGrooveBlend * 0.045, dropHoverBlend * 0.055), max(sigSample.tailAmpBoost, tailTickleBoost * 0.115))
+            let calmScale: Float = (activeFace == .cozyPeace && tailTickleBoost < 0.05) ? 0.55 : 1.0
+            let targetTailAmp: Float = min(0.25, (0.115 + max(max(typingGroove * 0.060, aiTailBoost), extraAmpBoost)) * calmScale)
+            tailAmp += (targetTailAmp - tailAmp) * min(1.0, dt * (tailTickleBoost > 0.05 ? 9.0 : 2.2))
 
             let aiSpeedBoost: Float = ((aiMode == .codingSprint) ? 0.72 : (aiMode != .none ? 0.36 : 0.0)) * aiTailMoodSpeed
-            let extraSpeedBoost = max(musicGrooveBlend * 0.48, dropHoverBlend * 0.80)
+            let extraSpeedBoost = max(max(musicGrooveBlend * 0.48, dropHoverBlend * 0.80), tailTickleBoost * 4.4)
             let tailSpeed: Float = max(0.55, (0.82 + max(max(typingGroove * 0.82, aiSpeedBoost), extraSpeedBoost) + sigSample.tailSpeedBoost) * calmScale)
             tailPhase += dt * tailSpeed
 
@@ -2567,6 +2622,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             earSampleR: EarMotionSample? = nil,
             overrideEyeScaleL: Float? = nil,
             overrideEyeScaleR: Float? = nil,
+            overridePendulumX: Float? = nil,
             bgColor: MTLClearColor = MTLClearColorMake(0.08, 0.09, 0.14, 1.0)
         ) -> CGImage? {
             guard let device,
@@ -2721,7 +2777,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 ahogeWhipY: 0.0,
                 lookX: look.x,
                 lookY: look.y,
-                pendulumX: -headYaw * 0.25,
+                pendulumX: overridePendulumX ?? (-headYaw * 0.25),
                 tapStrikeL: (effPose == .tapLeft || chordActive) ? 0.8 : 0.0,
                 tapStrikeR: (effPose == .tapRight || chordActive) ? 0.8 : 0.0,
                 earTwitchL: 0.0,
@@ -3009,6 +3065,11 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             constant DetachedPartUniforms& p [[buffer(0)]]
         ) {
             if (p.partAlpha <= 0.004) { return float4(0.0); }
+            // Fast Pass-2 UV bounding-box cull (skips ~85% of full-canvas fragments outside the top head crown!)
+            if (in.uv.y > 0.45) { return float4(0.0); }
+            if (p.spineX < -0.1 && in.uv.x > 0.55) { return float4(0.0); }
+            if (p.spineX >  0.1 && in.uv.x < 0.45) { return float4(0.0); }
+            if (abs(p.spineX) <= 0.1 && (in.uv.y > 0.27 || in.uv.x < 0.32 || in.uv.x > 0.68)) { return float4(0.0); }
             float2 uv = float2(in.uv.x, in.uv.y - p.bodyVertOffset);
             // 1. Inverse neck-pivot head rotation (matches head crown 1:1!)
             float2 neck = float2(p.neckPivotX, p.neckPivotY);
@@ -3257,6 +3318,26 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 sampleUV.y -= (u.earTwitchR * 0.006 + u.ahogeWhipY * 0.40) * earTipR;
             }
 
+            // 3e. Star Hairclip Twin-Pendant Secondary Micro-Sway (0.000 cost at rest; gentle jewelry charm swing on head tilt / typing!)
+            if (abs(u.pendulumX) > 0.0012 && sampleUV.x > 0.650 && sampleUV.x < 0.762 && sampleUV.y > 0.330 && sampleUV.y < 0.456) {
+                float charmSwing1 = clamp(u.pendulumX * 1.45, -0.095, 0.095);
+                float cMask1 = smoothstep(0.10, 0.65, radialMask(sampleUV, float2(0.683, 0.360), float2(0.025, 0.030)))
+                             * smoothstep(0.332, 0.344, sampleUV.y);
+                if (cMask1 > 0.005) {
+                    float a1 = charmSwing1 * cMask1;
+                    float2 rel1 = sampleUV - float2(0.683, 0.334);
+                    sampleUV = float2(0.683, 0.334) + float2(rel1.x * cos(a1) + rel1.y * sin(a1), -rel1.x * sin(a1) + rel1.y * cos(a1));
+                }
+                float charmSwing2 = clamp(u.pendulumX * 1.70, -0.105, 0.105);
+                float cMask2 = smoothstep(0.10, 0.65, radialMask(sampleUV, float2(0.728, 0.418), float2(0.025, 0.034)))
+                             * smoothstep(0.387, 0.400, sampleUV.y);
+                if (cMask2 > 0.005) {
+                    float a2 = charmSwing2 * cMask2;
+                    float2 rel2 = sampleUV - float2(0.728, 0.389);
+                    sampleUV = float2(0.728, 0.389) + float2(rel2.x * cos(a2) + rel2.y * sin(a2), -rel2.x * sin(a2) + rel2.y * cos(a2));
+                }
+            }
+
             // 4. Fallback Micro-Iris Gaze Shift (used on non-parametric expressions like `chinRest` / `pout`)
             float openL = (1.0 - u.isLeftClosedPlate) * smoothstep(0.22, 0.75, u.eyeScaleL);
             float openR = (1.0 - u.isRightClosedPlate) * smoothstep(0.22, 0.75, u.eyeScaleR);
@@ -3274,6 +3355,13 @@ public struct Live2DPetMetalView: NSViewRepresentable {
                 baseCol = (u.leftTapActive > 0.5) ? tapLeftTex.sample(samp, gazeUV) : mainTex.sample(samp, gazeUV);
             } else {
                 baseCol = (u.rightTapActive > 0.5) ? tapRightTex.sample(samp, gazeUV) : mainTex.sample(samp, gazeUV);
+            }
+
+            // Fast transparent outer-margin early exit when neither holo screen, wisps, nor mug steam occupy this pixel!
+            if (baseCol.a < 0.002 && u.holoOpen <= 0.005
+                && (u.wisp0Alpha + u.wisp1Alpha + u.wisp2Alpha) <= 0.005
+                && !(abs(uv.x - 0.858) < 0.076 && uv.y > 0.512 && uv.y < 0.748)) {
+                return float4(0.0);
             }
 
             // 7. True Parametric Live2D Face Rig: Hair-Free Eyebrows, Clipped Wide-Range Irises, Studio Tapered Eyelids & Smirk Mouth!

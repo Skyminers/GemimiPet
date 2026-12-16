@@ -51,6 +51,8 @@ public final class GardenerBrain {
     private var sleepZzzToggle: Bool = false
     private var carouselAccumulator: Double = 0
     private var autoSaveAccumulator: Double = 0
+    private var lastSyncedNightAmbient: Float = -1
+    private var lastSyncedChamomileBlend: Float = -1
 
     nonisolated public static let carouselAutoRotateInterval: TimeInterval = 15.0
 
@@ -60,11 +62,13 @@ public final class GardenerBrain {
 
     public func start() {
         stop()
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.step(dt: 0.20)
+                self?.step(dt: 0.25)
             }
         }
+        timer.tolerance = 0.06
+        tickTimer = timer
     }
 
     public func stop() {
@@ -102,12 +106,19 @@ public final class GardenerBrain {
         }
 
         // If user physically types while Hakimi is pouting (`.hiss`/`.pout`) or dozing, wake her cleanly back to the keyboard immediately!
-        state.isCozyDozing = false
+        let wasDozing = state.isCozyDozing
+        let priorIdle = state.idleGapSeconds
+        if state.isCozyDozing {
+            state.isCozyDozing = false
+        }
         if state.isHandsOffKeyboard {
             state.explicitExpressionLock = nil
             state.moodOverrideUntil = nil
             state.currentMood = .typing
             state.refreshBaselineExpression(now: now)
+        }
+        if wasDozing {
+            state.triggerDozingWakeupReflex(priorIdleSeconds: priorIdle, now: now)
         }
         state.tapHand = hand
         state.tapHandReleaseAt = now.addingTimeInterval(0.30)
@@ -130,9 +141,6 @@ public final class GardenerBrain {
         state.rolloverDailyPulseIfNeeded(now: now)
         state.save.dailyPulse.keystrokes += 1
         state.save.totalKeystrokes += 1
-        if state.isGitRepoTracked {
-            state.keystrokesSinceLastCommit += 1
-        }
 
         if state.typingCombo == 16 {
             state.live2dBridge.flashExpression(.gentleSmile, duration: 2.2)
@@ -681,43 +689,6 @@ public final class GardenerBrain {
         }
     }
 
-    public func triggerGitCommitCelebration(summary: String, now: Date = Date()) {
-        guard let state else { return }
-        state.rolloverDailyPulseIfNeeded(now: now)
-        state.save.dailyPulse.gitCommitsToday += 1
-        state.keystrokesSinceLastCommit = 0
-        state.flowSecondsSinceLastCommit = 0
-        state.hasUncommittedCheckpointBookmark = false
-        state.didWhisperCommitCheckpointInCycle = false
-        state.persistSave()
-
-        state.live2dBridge.playSignatureMotion(.gitCommitCelebrate)
-        state.live2dBridge.triggerHoloSuccessSweep(duration: 1.7)
-        state.recordKeyGlow(spot: KeyZoneImpact.enterKeyCenter, kind: .enterKey, at: now)
-
-        // 10-particle Golden & Aurora-Cyan Constellation Firework Fan rising from the Enter keycap!
-        let origin = KeyZoneImpact.enterKeyCenter
-        if state.starlightParticles.count > 24 {
-            state.starlightParticles.removeFirst(state.starlightParticles.count - 24)
-        }
-        for i in 0..<10 {
-            let spread = CGFloat(i) / 9.0 - 0.5 // -0.5 ... +0.5
-            state.starlightParticles.append(
-                StarlightArcParticle(
-                    startX: origin.x + spread * 0.04,
-                    startY: origin.y - 0.008,
-                    driftX: spread * 0.19,
-                    riseY: 0.17 + CGFloat(1.0 - abs(spread) * 1.1) * 0.11,
-                    scale: 1.15 + CGFloat(i % 3) * 0.14,
-                    colorIndex: (i % 2 == 0) ? 2 : 3, // Gold & Aurora Cyan!
-                    createdAt: now
-                )
-            )
-        }
-
-        state.say("✦ Commit 星火升空！「\(summary)」已铭刻喵~", mood: .proud, duration: 4.5)
-    }
-
     // MARK: - Low-Frequency Companion Pulse & Wellness Step
 
     public func step(dt: Double, now: Date = Date()) {
@@ -793,25 +764,13 @@ public final class GardenerBrain {
             syncAIChoreographyLoop()
         }
 
-        // 2. Active Flow Duration, Git Checkpoint Whisper & Living Drink Sip
+        // 2. Living Drink Sip & Idle Doze Rhythm
         let recentlyTyped = (state.lastKeystrokeAt != nil && now.timeIntervalSince(state.lastKeystrokeAt!) <= 45.0)
-        let isFlowActive = recentlyTyped || (state.agyActivity != .idle)
+        let isCompanionActive = recentlyTyped || (state.agyActivity != .idle)
 
-        if isFlowActive {
-            state.save.dailyPulse.activeFlowSeconds += dt
+        if isCompanionActive {
             state.idleGapSeconds = 0
-            if state.isGitRepoTracked {
-                state.flowSecondsSinceLastCommit += dt
-                if !state.didWhisperCommitCheckpointInCycle,
-                   state.flowSecondsSinceLastCommit >= GameState.gitCheckpointFlowSecondsThreshold,
-                   state.keystrokesSinceLastCommit >= GameState.gitCheckpointKeystrokesThreshold {
-                    state.hasUncommittedCheckpointBookmark = true
-                    state.didWhisperCommitCheckpointInCycle = true
-                    state.live2dBridge.triggerEarFlutter(.left)
-                    state.say("敲了好多灵感代码啦，记得适时 git commit 存枚星签喵✦", mood: .happy, duration: 4.6)
-                }
-            }
-            // Slowly sip down the warm desk drink over ~45 minutes of active flow (bottoming gently at 0.25)
+            // Slowly sip down the warm desk drink over ~45 minutes of active companionship (bottoming gently at 0.25)
             let nextLevel = max(Float(0.25), state.drinkFillLevel - Float(dt / 2700.0))
             if abs(nextLevel - state.drinkFillLevel) > 0.002 {
                 state.drinkFillLevel = nextLevel
@@ -846,12 +805,17 @@ public final class GardenerBrain {
             }
         }
 
-        // Sync circadian desk-lamp & midnight chamomile tea blend smoothly
+        // Sync circadian desk-lamp & midnight chamomile tea blend ONLY when changed (zero redundant bridge calls!)
         let circadian = GameState.evaluateCircadianAmbient(for: now)
-        state.live2dBridge.setCircadianAmbient(
-            nightAmbient: circadian.nightAmbient,
-            chamomileTeaBlend: circadian.chamomileTeaBlend
-        )
+        if abs(circadian.nightAmbient - lastSyncedNightAmbient) > 0.004
+            || abs(circadian.chamomileTeaBlend - lastSyncedChamomileBlend) > 0.004 {
+            lastSyncedNightAmbient = circadian.nightAmbient
+            lastSyncedChamomileBlend = circadian.chamomileTeaBlend
+            state.live2dBridge.setCircadianAmbient(
+                nightAmbient: circadian.nightAmbient,
+                chamomileTeaBlend: circadian.chamomileTeaBlend
+            )
+        }
 
         // 3. Default Happy Companion Mood & Dynamic Contextual Facial Expression
         let moodLocked = (state.moodOverrideUntil != nil && now < state.moodOverrideUntil!)

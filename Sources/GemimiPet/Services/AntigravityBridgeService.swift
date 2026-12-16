@@ -70,7 +70,7 @@ public enum AnyDecodableValue: Decodable, Equatable {
 @MainActor
 public final class AntigravityBridgeService {
     nonisolated public static let pluginDirectoryName = "gemimi-pet"
-    nonisolated public static let currentPluginVersion = "1.4.3"
+    nonisolated public static let currentPluginVersion = "1.5.0"
 
     private weak var state: GameState?
     private weak var brain: GardenerBrain?
@@ -300,11 +300,14 @@ public final class AntigravityBridgeService {
             self.fileSource = source
         }
 
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+        let pollInterval: TimeInterval = (fileSource != nil) ? 1.8 : 0.65
+        let timer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.drainPendingEvents()
             }
         }
+        timer.tolerance = 0.35
+        pollTimer = timer
     }
 
     public func stop() {
@@ -320,7 +323,13 @@ public final class AntigravityBridgeService {
     // MARK: - Event Draining & Processing
 
     public func drainPendingEvents() {
-        guard FileManager.default.fileExists(atPath: eventsFileURL.path),
+        var st = stat()
+        guard stat(eventsFileURL.path, &st) == 0 else { return }
+        let statSize = UInt64(max(0, st.st_size))
+        if statSize < readOffset {
+            readOffset = 0
+        }
+        guard statSize > readOffset,
               let handle = try? FileHandle(forReadingFrom: eventsFileURL) else { return }
         defer { try? handle.close() }
 
@@ -408,6 +417,9 @@ public final class AntigravityBridgeService {
                 )
                 state.live2dBridge.triggerHoloAlertGlitch(duration: 2.2)
                 state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
+                // Peripheral ear-posture cue (#8): instant 3D airplane ears + startled gasp on tool error!
+                state.live2dBridge.flashEarPosture(.airplaneBack, duration: 3.4, flickAfter: true)
+                state.live2dBridge.flashExpression(.softSurprised, duration: 1.1)
                 let shortTool = Self.friendlyToolLabel(toolName)
                 state.say("呜…刚执行的「\(shortTool)」报错啦，留意一下喵！", mood: .cpuOverheat, duration: 4.2)
                 brain?.syncAIChoreographyLoop()
@@ -462,6 +474,8 @@ public final class AntigravityBridgeService {
                         focusDetail: cmdSummary,
                         ttl: 120
                     )
+                    // Peripheral ear-posture cue (#8): ears perk forward to listen attentively during terminal/test execution!
+                    state.live2dBridge.flashEarPosture(.listeningForward, duration: 3.8, flickAfter: false)
                     brain?.triggerAntigravityPulse(isCodeEdit: false)
                 }
             } else if toolName == "schedule" {
@@ -565,6 +579,8 @@ public final class AntigravityBridgeService {
             if isErrorStop {
                 state.live2dBridge.triggerHoloAlertGlitch(duration: 2.4)
                 state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
+                state.live2dBridge.flashEarPosture(.airplaneBack, duration: 3.8, flickAfter: true)
+                state.live2dBridge.flashExpression(.softSurprised, duration: 1.2)
                 state.say("\(tag)Antigravity 遇到异常中断，快去看看吧", mood: .cpuOverheat, duration: 5.2)
             } else if reason == "USER_CANCELED" {
                 state.say("收到，已暂停当前任务喵~", mood: .idle, duration: 2.6)
@@ -575,6 +591,8 @@ public final class AntigravityBridgeService {
                 state.persistSave()
 
                 state.live2dBridge.triggerHoloSuccessSweep(duration: 1.65)
+                // Peripheral ear-posture cue (#8): crisp dual-ear `欻! duang~duang~` victory bounce!
+                state.live2dBridge.triggerEarFlutter(.both)
                 brain?.triggerAntigravityCompletionCelebration(resumeOtherSessions: state.activeSessionCount > 0)
                 state.say("\(tag)Antigravity 完工啦，快回来看看结果喵~", mood: .proud, duration: 5.0)
             }

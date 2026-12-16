@@ -70,7 +70,7 @@ private extension AnyTransition {
     }
 }
 
-/// Alcove-inspired 3-bar fluid light waveform for active Antigravity sessions.
+/// Alcove-inspired 3-bar fluid light waveform for active Antigravity sessions (throttled 20Hz Canvas — zero SwiftUI layout churn!).
 private struct FluidPulseBarsView: View {
     let isHighTempo: Bool
     let tintPair: [Color]
@@ -87,21 +87,20 @@ private struct FluidPulseBarsView: View {
     }
 
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate * (isHighTempo ? 6.2 : 3.2)
-            HStack(spacing: 2) {
-                ForEach(0..<3, id: \.self) { idx in
+            Canvas { ctx, size in
+                let grad = Gradient(colors: tintPair)
+                for idx in 0..<3 {
                     let wave = 0.5 + 0.5 * sin(t + Double(idx) * 1.15)
                     let barH = 3.5 + CGFloat(wave) * 6.5
-                    Capsule(style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: tintPair,
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: 2.2, height: barH)
+                    let x = CGFloat(idx) * 4.2 + 0.3
+                    let y = (size.height - barH) * 0.5
+                    let rect = CGRect(x: x, y: y, width: 2.2, height: barH)
+                    ctx.fill(
+                        Path(roundedRect: rect, cornerRadius: 1.1),
+                        with: .linearGradient(grad, startPoint: CGPoint(x: x, y: y), endPoint: CGPoint(x: x, y: y + barH))
+                    )
                 }
             }
             .frame(width: 11, height: 11)
@@ -127,6 +126,28 @@ public struct TypingSpritePetView: View {
     public static let widgetWidth: CGFloat = 264
     public static let widgetHeight: CGFloat = 318
     private static let spriteDisplaySize: CGFloat = 222
+
+    public static func spriteSize(forScalePercent percent: Int) -> CGFloat {
+        let clamped = CGFloat(min(max(percent, 70), 135)) / 100.0
+        return (spriteDisplaySize * clamped).rounded()
+    }
+
+    public static func widgetSize(forScalePercent percent: Int) -> CGSize {
+        let clamped = CGFloat(min(max(percent, 70), 135)) / 100.0
+        let s = spriteSize(forScalePercent: percent)
+        return CGSize(
+            width: max(226, (widgetWidth * clamped).rounded()),
+            height: s + 96
+        )
+    }
+
+    private var currentSpriteSize: CGFloat {
+        Self.spriteSize(forScalePercent: state.save.widgetScalePercent)
+    }
+
+    private var currentWidgetSize: CGSize {
+        Self.widgetSize(forScalePercent: state.save.widgetScalePercent)
+    }
 
     private let inkColor = Color(red: 0.22, green: 0.18, blue: 0.31)
     private let accent = Color(red: 0.49, green: 0.41, blue: 0.88)
@@ -159,7 +180,7 @@ public struct TypingSpritePetView: View {
     }
 
     private var shouldShowKeyboardPermPill: Bool {
-        state.save.inputMode.allowsUserKeyboard && !state.hasInputPermission && !state.save.clickThroughLocked
+        state.save.inputMode.allowsUserKeyboard && !state.hasInputPermission && (!state.save.clickThroughLocked || state.isOptionPeekActive)
     }
 
     private var hasActiveParticles: Bool {
@@ -167,15 +188,17 @@ public struct TypingSpritePetView: View {
     }
 
     public var body: some View {
+        let sSize = currentSpriteSize
+        let wSize = currentWidgetSize
         ZStack(alignment: .bottom) {
             ZStack(alignment: .topLeading) {
-                // 1. Direct-bridged Metal Live2D Renderer (decoupled 8-expression facial rig + 3D hologram + latte steam!)
+                // 1. Direct-bridged Metal Live2D Renderer
                 Live2DPetMetalView(
                     idleOrMoodPose: baseMoodPose,
                     facialExpression: state.activeExpression,
                     bridge: state.live2dBridge
                 )
-                .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
+                .frame(width: sSize, height: sSize)
                 .shadow(
                     color: Color(red: 0.16, green: 0.10, blue: 0.30).opacity(0.22),
                     radius: 10,
@@ -185,25 +208,25 @@ public struct TypingSpritePetView: View {
 
                 // 2. Keycap Glow + Gentle Upward Stardust Layer
                 overlayLayer
-                    .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
+                    .frame(width: sSize, height: sSize)
                     .allowsHitTesting(false)
 
-                // 3. Interactive Hit Surface (Mug Sip + Keyboard Tap + Head Pet + Drag; Drop is handled by AppKit IslandDragDestinationView)
+                // 3. Interactive Hit Surface (Mug Sip + Keyboard Tap + Zone-Aware Touch + Drag)
                 Color.clear
-                    .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
+                    .frame(width: sSize, height: sSize)
                     .contentShape(Rectangle())
                     .gesture(
                         SpatialTapGesture()
                             .onEnded { event in
-                                let nx = event.location.x / Self.spriteDisplaySize
-                                let ny = event.location.y / Self.spriteDisplaySize
+                                let nx = event.location.x / max(1, sSize)
+                                let ny = event.location.y / max(1, sSize)
                                 if nx >= 0.76 && ny >= 0.71 {
                                     state.handleCozyMugClick()
                                 } else if ny > 0.72 && nx >= 0.25 && nx < 0.76 {
                                     let clickedHand: TapHand = nx < 0.54 ? .left : .right
                                     brain.handleKeyImpact(KeyZoneImpact(hand: clickedHand, keySpot: CGPoint(x: nx, y: ny)))
                                 } else {
-                                    state.handlePetClickOrPoke()
+                                    state.handleSpatialPetTouch(nx: nx, ny: ny)
                                 }
                             }
                     )
@@ -220,8 +243,8 @@ public struct TypingSpritePetView: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case let .active(loc):
-                            let nx = loc.x / Self.spriteDisplaySize
-                            let ny = loc.y / Self.spriteDisplaySize
+                            let nx = loc.x / max(1, sSize)
+                            let ny = loc.y / max(1, sSize)
                             // Deliberate affectionate head-stroke petting across Hakimi's crown (3 gentle back-and-forth sweeps) triggers `petNuzzle`!
                             if ny >= 0.12 && ny <= 0.38 && nx >= 0.24 && nx <= 0.76 {
                                 state.live2dBridge.notifyPetStroke(normalizedX: Float(nx))
@@ -250,25 +273,24 @@ public struct TypingSpritePetView: View {
                         }
                     }
             }
-            .frame(width: Self.spriteDisplaySize, height: Self.spriteDisplaySize)
+            .frame(width: sSize, height: sSize)
             .padding(.bottom, shouldShowKeyboardPermPill ? 28 : 4)
             .contextMenu {
-                Menu("微表情切换") {
-                    ForEach([
-                        FacialExpression.smugTease,
-                        .halfLidded,
-                        .drowsyFight,
-                        .playfulWink,
-                        .happySmile,
-                        .shyBlush,
-                        .curiousFocus,
-                        .starryAwe,
-                        .pout
-                    ]) { expr in
+                Menu("神态与微表情（16 态）") {
+                    ForEach(FacialExpression.allCases) { expr in
                         Button {
                             state.previewMicroExpression(expr, duration: 5.0)
                         } label: {
                             Text(state.activeExpression == expr ? "✓ \(expr.displayTitle)" : expr.displayTitle)
+                        }
+                    }
+                }
+                Menu("挂件尺寸（\(state.save.widgetScalePercent)%）") {
+                    ForEach([(75, "小巧 75%"), (90, "紧凑 90%"), (100, "标准 100%"), (115, "舒展 115%"), (130, "大屏 130%")], id: \.0) { pct, label in
+                        Button {
+                            state.setWidgetScalePercent(pct)
+                        } label: {
+                            Text(state.save.widgetScalePercent == pct ? "✓ \(label)" : label)
                         }
                     }
                 }
@@ -300,6 +322,11 @@ public struct TypingSpritePetView: View {
                         }
                     }
                 }
+                if LaunchAtLoginManager.isSupportedAppBundle {
+                    Button(LaunchAtLoginManager.isEnabled ? "✓ 开机自动启动" : "开机自动启动") {
+                        _ = LaunchAtLoginManager.setEnabled(!LaunchAtLoginManager.isEnabled)
+                    }
+                }
                 Button("打开控制面板...") {
                     onOpenPopover()
                 }
@@ -312,7 +339,7 @@ public struct TypingSpritePetView: View {
                         typingMonitor.relaunchSelf()
                     }
                 }
-                Button(state.save.clickThroughLocked ? "恢复鼠标互动" : "开启鼠标穿透（从顶部菜单栏恢复）") {
+                Button(state.save.clickThroughLocked ? "恢复鼠标互动" : "开启鼠标穿透（按住 ⌥ 可临时摸猫）") {
                     state.save.clickThroughLocked.toggle()
                     state.persistSave()
                 }
@@ -423,12 +450,19 @@ public struct TypingSpritePetView: View {
                     .transition(.microHeadFloat(enterY: 9, exitY: -5, enterScale: 0.97))
                 }
             }
-            .padding(.bottom, Self.spriteDisplaySize - 12 + (shouldShowKeyboardPermPill ? 20 : 0))
+            .padding(.bottom, sSize - 12 + (shouldShowKeyboardPermPill ? 20 : 0))
 
-            // 7. Sleek Optical Hover Micro-Bar
-            if isHovering && !state.save.clickThroughLocked {
+            // 7. Sleek Optical Hover Micro-Bar (also reachable while holding `Option` ⌥ during click-through!)
+            if isHovering && (!state.save.clickThroughLocked || state.isOptionPeekActive) {
                 HStack(spacing: 5) {
-                    if state.typingCombo >= 3 {
+                    if state.save.clickThroughLocked && state.isOptionPeekActive {
+                        Text("⌥ 临时互动")
+                            .font(.system(size: 9.2, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(accent.opacity(0.12)))
+                    } else if state.typingCombo >= 3 {
                         Text("×\(state.typingCombo)")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(accent)
@@ -440,8 +474,12 @@ public struct TypingSpritePetView: View {
                     hoverIconButton(symbol: "slider.horizontal.3", tint: inkColor, help: "打开面板") {
                         onOpenPopover()
                     }
-                    hoverIconButton(symbol: "eye.slash", tint: inkColor, help: "鼠标穿透（从菜单栏恢复）") {
-                        state.save.clickThroughLocked = true
+                    hoverIconButton(
+                        symbol: state.save.clickThroughLocked ? "hand.point.up.left" : "eye.slash",
+                        tint: state.save.clickThroughLocked ? accent : inkColor,
+                        help: state.save.clickThroughLocked ? "关闭鼠标穿透" : "开启鼠标穿透（按住 ⌥ 可临时摸猫）"
+                    ) {
+                        state.save.clickThroughLocked.toggle()
                         state.persistSave()
                     }
                     hoverIconButton(symbol: "xmark", tint: Color(red: 0.82, green: 0.28, blue: 0.36), help: "退出") {
@@ -487,7 +525,7 @@ public struct TypingSpritePetView: View {
         .animation(.easeOut(duration: 0.26), value: state.agyActivity)
         .animation(.easeInOut(duration: 0.42), value: state.sessionCarouselIndex)
         .animation(.easeInOut(duration: 0.42), value: state.subagentTickerIndex)
-        .frame(width: Self.widgetWidth, height: Self.widgetHeight, alignment: .bottom)
+        .frame(width: wSize.width, height: wSize.height, alignment: .bottom)
         .onHover { hovering in
             state.isCarouselHoverPaused = hovering
             withAnimation(.easeInOut(duration: 0.16)) {
@@ -834,7 +872,7 @@ public struct TypingSpritePetView: View {
     @ViewBuilder
     private var overlayLayer: some View {
         if hasActiveParticles {
-            TimelineView(.animation) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
                 drawOverlayContent(now: timeline.date)
             }
         } else {
@@ -843,7 +881,8 @@ public struct TypingSpritePetView: View {
     }
 
     private func drawOverlayContent(now: Date) -> some View {
-        let s = Self.spriteDisplaySize
+        let s = currentSpriteSize
+        let pScale = s / Self.spriteDisplaySize
         return ZStack {
             Canvas { ctx, size in
                 // 1. Simultaneous per-keycap isometric highlights (every pressed key glows flush on its exact keycap top face!)
@@ -931,7 +970,7 @@ public struct TypingSpritePetView: View {
                     let py = (p.startY - p.riseY * sin(.pi * 0.5 * cu)) * size.height
 
                     let fade = sin(.pi * u)
-                    let radius = (6.8 * p.scale) * CGFloat(0.45 + 0.58 * fade)
+                    let radius = (6.8 * p.scale * pScale) * CGFloat(0.45 + 0.58 * fade)
                     let center = CGPoint(x: px, y: py)
 
                     let glowR = radius * 1.9
@@ -1003,22 +1042,6 @@ public struct TypingSpritePetView: View {
                         .opacity(Double(sin(.pi * prog) * 0.86))
                         .position(x: pop.x * s + driftX, y: curY)
                 }
-            }
-            if state.hasUncommittedCheckpointBookmark {
-                Image(systemName: "bookmark.fill")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 1.0, green: 0.84, blue: 0.36),
-                                Color(red: 0.94, green: 0.56, blue: 0.18)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .shadow(color: Color(red: 0.96, green: 0.66, blue: 0.20).opacity(0.55), radius: 4)
-                    .position(x: 0.315 * s, y: 0.815 * s)
             }
         }
     }

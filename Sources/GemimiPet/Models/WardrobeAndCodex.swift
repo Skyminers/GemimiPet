@@ -14,47 +14,27 @@ public enum HakimiMood: String, Codable, CaseIterable {
 public struct DailyPulseStats: Codable, Equatable {
     public var dateKey: String
     public var keystrokes: Int
-    public var activeFlowSeconds: Double
     public var aiTasksCompleted: Int
-    public var gitCommitsToday: Int
 
     public init(
         dateKey: String = Self.todayKey(),
         keystrokes: Int = 0,
-        activeFlowSeconds: Double = 0,
-        aiTasksCompleted: Int = 0,
-        gitCommitsToday: Int = 0
+        aiTasksCompleted: Int = 0
     ) {
         self.dateKey = dateKey
         self.keystrokes = keystrokes
-        self.activeFlowSeconds = activeFlowSeconds
         self.aiTasksCompleted = aiTasksCompleted
-        self.gitCommitsToday = gitCommitsToday
     }
 
     enum CodingKeys: String, CodingKey {
-        case dateKey, keystrokes, activeFlowSeconds, aiTasksCompleted, gitCommitsToday
+        case dateKey, keystrokes, aiTasksCompleted
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.dateKey = try c.decodeIfPresent(String.self, forKey: .dateKey) ?? Self.todayKey()
         self.keystrokes = try c.decodeIfPresent(Int.self, forKey: .keystrokes) ?? 0
-        self.activeFlowSeconds = try c.decodeIfPresent(Double.self, forKey: .activeFlowSeconds) ?? 0
         self.aiTasksCompleted = try c.decodeIfPresent(Int.self, forKey: .aiTasksCompleted) ?? 0
-        self.gitCommitsToday = try c.decodeIfPresent(Int.self, forKey: .gitCommitsToday) ?? 0
-    }
-
-    public var flowMinutes: Int {
-        Int((activeFlowSeconds / 60.0).rounded(.down))
-    }
-
-    public var formattedFlowDuration: String {
-        let mins = flowMinutes
-        if mins >= 60 {
-            return "\(mins / 60)h \(mins % 60)m"
-        }
-        return "\(mins)m"
     }
 
     public static func todayKey(for date: Date = Date(), calendar: Calendar = .current) -> String {

@@ -1,5 +1,45 @@
 import Foundation
+import ServiceManagement
 import SwiftUI
+
+/// Native `SMAppService` launch-at-login helper (gracefully no-ops in unbundled `swift test` runs).
+public enum LaunchAtLoginManager {
+    public static var isSupportedAppBundle: Bool {
+        Bundle.main.bundlePath.hasSuffix(".app")
+    }
+
+    public static var isEnabled: Bool {
+        guard isSupportedAppBundle else { return false }
+        return SMAppService.mainApp.status == .enabled
+    }
+
+    @discardableResult
+    public static func setEnabled(_ enabled: Bool) -> Bool {
+        guard isSupportedAppBundle else { return false }
+        do {
+            if enabled {
+                if SMAppService.mainApp.status != .enabled {
+                    try SMAppService.mainApp.register()
+                }
+            } else {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                }
+            }
+            return isEnabled == enabled
+        } catch {
+            return false
+        }
+    }
+}
+
+public enum PetTouchZone: Equatable {
+    case crown
+    case chin
+    case leftCheek
+    case rightCheek
+    case tailTip
+}
 
 public enum TapHand: Equatable {
     case none
@@ -112,6 +152,7 @@ public struct SavePayload: Codable {
     public var clickThroughLocked: Bool = false
     public var widgetOpacityPercent: Int = 100
     public var clickThroughOpacityPercent: Int = 78
+    public var widgetScalePercent: Int = 100
 
     public var petNickname: String = "哈基米"
     public var lastSavedAt: Date = Date()
@@ -120,7 +161,7 @@ public struct SavePayload: Codable {
 
     enum CodingKeys: String, CodingKey {
         case dailyPulse, totalKeystrokes
-        case inputMode, clickThroughLocked, widgetOpacityPercent, clickThroughOpacityPercent
+        case inputMode, clickThroughLocked, widgetOpacityPercent, clickThroughOpacityPercent, widgetScalePercent
         case petNickname, lastSavedAt
     }
 
@@ -157,6 +198,8 @@ public struct SavePayload: Codable {
         self.widgetOpacityPercent = min(max(decodedOpacity, 25), 100)
         let decodedClickThroughOpacity = try c.decodeIfPresent(Int.self, forKey: .clickThroughOpacityPercent) ?? defaults.clickThroughOpacityPercent
         self.clickThroughOpacityPercent = min(max(decodedClickThroughOpacity, 25), 100)
+        let decodedScale = try c.decodeIfPresent(Int.self, forKey: .widgetScalePercent) ?? defaults.widgetScalePercent
+        self.widgetScalePercent = min(max(decodedScale, 70), 135)
 
         self.petNickname = try c.decodeIfPresent(String.self, forKey: .petNickname) ?? defaults.petNickname
         self.lastSavedAt = try c.decodeIfPresent(Date.self, forKey: .lastSavedAt) ?? defaults.lastSavedAt
@@ -170,6 +213,7 @@ public struct SavePayload: Codable {
         try c.encode(clickThroughLocked, forKey: .clickThroughLocked)
         try c.encode(widgetOpacityPercent, forKey: .widgetOpacityPercent)
         try c.encode(clickThroughOpacityPercent, forKey: .clickThroughOpacityPercent)
+        try c.encode(widgetScalePercent, forKey: .widgetScalePercent)
         try c.encode(petNickname, forKey: .petNickname)
         try c.encode(lastSavedAt, forKey: .lastSavedAt)
     }
@@ -236,17 +280,9 @@ public final class GameState: ObservableObject {
     public var onInputModeChanged: ((CompanionInputMode) -> Void)?
     public var onActiveWorkspacePathChanged: ((String) -> Void)?
 
-    // MARK: - Living Drink Prop, Git Pulse & Circadian Ambient State
+    // MARK: - Living Drink Prop & Circadian Ambient State
     @Published public var drinkFillLevel: Float = 1.0
-    @Published public var isGitRepoTracked: Bool = false
-    @Published public var hasUncommittedCheckpointBookmark: Bool = false
-    public var keystrokesSinceLastCommit: Int = 0
-    public var flowSecondsSinceLastCommit: Double = 0
-    public var didWhisperCommitCheckpointInCycle: Bool = false
     public var idleGapSeconds: Double = 0
-
-    nonisolated public static let gitCheckpointFlowSecondsThreshold: Double = 45 * 60
-    nonisolated public static let gitCheckpointKeystrokesThreshold: Int = 600
 
     public struct CircadianAmbientSnapshot: Equatable {
         public let nightAmbient: Float       // 0 = daytime studio, 1 = late-night warm desk lamp + moonlight
@@ -289,8 +325,13 @@ public final class GameState: ObservableObject {
         )
     }
 
+    /// True while user holds `Option` (⌥) to temporarily pet/interact with Hakimi even when `clickThroughLocked` is enabled.
+    @Published public var isOptionPeekActive: Bool = false
+
     // Rapid poke tracking -> Tsundere Pout!
     private var recentPokeTimestamps: [Date] = []
+    private var lastTailTickleAt: Date = .distantPast
+    private var lastWakeupGreetingAt: Date = .distantPast
 
     private let saveFileURL: URL?
 
@@ -319,9 +360,10 @@ public final class GameState: ObservableObject {
     }
 
     public func persistSave() {
-        save.lastSavedAt = Date()
+        var payload = save
+        payload.lastSavedAt = Date()
         guard let url = saveFileURL,
-              let data = try? JSONEncoder().encode(save) else { return }
+              let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: url, options: .atomic)
     }
 
@@ -471,22 +513,36 @@ public final class GameState: ObservableObject {
     }
 
     public func pruneExpiredAntigravitySessions(now: Date = Date()) {
-        let beforeCount = activeSessions.count
-        let beforeWisps = spawnedWisps.count
-        var subagentsChanged = false
-        activeSessions = activeSessions.filter { $0.value.expiresAt > now }
-        for key in Array(activeSessions.keys) {
-            if var snap = activeSessions[key] {
-                let prevSubCount = snap.subagents.count
-                snap.subagents.removeAll { $0.expiresAt <= now }
-                if snap.subagents.count != prevSubCount {
-                    activeSessions[key] = snap
-                    subagentsChanged = true
+        // Zero-allocation fast path: NEVER touch `@Published` collections unless at least one item has actually expired!
+        let hasExpiredSession = !activeSessions.isEmpty && activeSessions.values.contains { snap in
+            snap.expiresAt <= now || snap.subagents.contains(where: { $0.expiresAt <= now })
+        }
+        let hasExpiredWisp = !spawnedWisps.isEmpty && spawnedWisps.contains(where: { $0.expiresAt <= now })
+        guard hasExpiredSession || hasExpiredWisp else { return }
+
+        var changed = false
+        if hasExpiredSession {
+            let beforeCount = activeSessions.count
+            var updated = activeSessions.filter { $0.value.expiresAt > now }
+            if updated.count != beforeCount {
+                changed = true
+            }
+            for key in Array(updated.keys) {
+                if var snap = updated[key], snap.subagents.contains(where: { $0.expiresAt <= now }) {
+                    snap.subagents.removeAll { $0.expiresAt <= now }
+                    updated[key] = snap
+                    changed = true
                 }
             }
+            if changed {
+                activeSessions = updated
+            }
         }
-        spawnedWisps.removeAll { $0.expiresAt <= now }
-        if activeSessions.count != beforeCount || spawnedWisps.count != beforeWisps || subagentsChanged {
+        if hasExpiredWisp {
+            spawnedWisps.removeAll { $0.expiresAt <= now }
+            changed = true
+        }
+        if changed {
             clampCarouselIndex()
             recomputePrimaryAntigravityActivity()
         }
@@ -633,8 +689,20 @@ public final class GameState: ObservableObject {
         persistSave()
     }
 
+    public func setWidgetScalePercent(_ percent: Int) {
+        let clamped = min(max(percent, 70), 135)
+        guard save.widgetScalePercent != clamped else { return }
+        save.widgetScalePercent = clamped
+        persistSave()
+    }
+
+    public var widgetScaleFactor: CGFloat {
+        CGFloat(min(max(save.widgetScalePercent, 70), 135)) / 100.0
+    }
+
     public var effectiveWidgetOpacity: Double {
-        let activePercent = save.clickThroughLocked ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
+        let lockedAndNotPeeking = save.clickThroughLocked && !isOptionPeekActive
+        let activePercent = lockedAndNotPeeking ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
         return Double(min(max(activePercent, 25), 100)) / 100.0
     }
 
@@ -854,6 +922,119 @@ public final class GameState: ObservableObject {
         activeExpression = .playfulWink
         live2dBridge.setContextExpression(.playfulWink)
         live2dBridge.flashExpression(.playfulWink, duration: 2.6)
+    }
+
+    /// Resolves anatomical feline touch zones on Hakimi's normalized `[0, 1] x [0, 1]` sprite canvas.
+    public static func classifyTouchZone(nx: CGFloat, ny: CGFloat) -> PetTouchZone {
+        // Fluffy left cat tail curving behind her left shoulder (`nx < 0.25, ny in 0.36..0.71`)
+        if nx < 0.25 && ny >= 0.36 && ny <= 0.71 {
+            return .tailTip
+        }
+        // Under-chin purr zone (`nx in 0.43..0.61, ny in 0.52..0.63`)
+        if nx >= 0.43 && nx <= 0.61 && ny >= 0.52 && ny <= 0.63 {
+            return .chin
+        }
+        // Rosy left cheek (`nx in 0.30..0.43, ny in 0.42..0.54`)
+        if nx >= 0.30 && nx < 0.43 && ny >= 0.42 && ny <= 0.54 {
+            return .leftCheek
+        }
+        // Rosy right cheek (`nx in 0.59..0.72, ny in 0.41..0.54`)
+        if nx > 0.59 && nx <= 0.72 && ny >= 0.41 && ny <= 0.54 {
+            return .rightCheek
+        }
+        return .crown
+    }
+
+    /// Zone-aware tactile interaction: scratching her chin, poking her left/right cheeks, or tickling her tail tip each yields authentic feline body language!
+    public func handleSpatialPetTouch(nx: CGFloat, ny: CGFloat, now: Date = Date()) {
+        isCozyDozing = false
+        let zone = Self.classifyTouchZone(nx: nx, ny: ny)
+
+        // Rapid 4-poke escalation to tsundere `.pout` works naturally across any face/head zone!
+        if zone != .tailTip {
+            recentPokeTimestamps = recentPokeTimestamps.filter { now.timeIntervalSince($0) < 2.4 }
+            if recentPokeTimestamps.count >= 3 {
+                handlePetClickOrPoke()
+                return
+            }
+        }
+
+        switch zone {
+        case .tailTip:
+            guard now.timeIntervalSince(lastTailTickleAt) > 0.45 else { return }
+            lastTailTickleAt = now
+            live2dBridge.triggerTailTickleWhip()
+            live2dBridge.triggerEarFlutter(.left)
+            let tailLines = [
+                "喵呜？！尾巴尖很敏感的喵~",
+                "诶？！被偷偷抓到尾巴啦喵！",
+                "嗖~ 尾巴不给你抓喵✦"
+            ]
+            say(tailLines.randomElement()!, mood: nil, duration: 2.8)
+            explicitExpressionLock = (.softSurprised, now.addingTimeInterval(2.2))
+            moodOverrideUntil = now.addingTimeInterval(2.2)
+            currentMood = .happy
+            activeExpression = .softSurprised
+            live2dBridge.setContextExpression(.softSurprised)
+            live2dBridge.flashExpression(.softSurprised, duration: 2.2)
+
+        case .chin:
+            recentPokeTimestamps.append(now)
+            live2dBridge.triggerCozySquintBlink(duration: 0.95)
+            live2dBridge.triggerDirectionalTilt(-0.028)
+            live2dBridge.flashEarPosture(.airplaneBack, duration: 2.2, flickAfter: true)
+            popups.append(FloatingPopup(style: .heart, x: 0.52, y: 0.30, createdAt: now))
+            let chinLines = [
+                "呼噜噜…挠下巴最舒服啦喵~",
+                "咪~ 就是这里，好治愈呀~",
+                "咕噜咕噜…整只猫都要化掉啦✦"
+            ]
+            say(chinLines.randomElement()!, mood: nil, duration: 3.1)
+            explicitExpressionLock = (.cozyPeace, now.addingTimeInterval(2.7))
+            moodOverrideUntil = now.addingTimeInterval(2.7)
+            currentMood = .happy
+            activeExpression = .cozyPeace
+            live2dBridge.setContextExpression(.cozyPeace)
+            live2dBridge.flashExpression(.cozyPeace, duration: 2.7)
+
+        case .leftCheek, .rightCheek:
+            recentPokeTimestamps.append(now)
+            let isLeft = (zone == .leftCheek)
+            live2dBridge.triggerDirectionalTilt(isLeft ? 0.058 : -0.058)
+            live2dBridge.flashEarPosture(.airplaneBack, duration: 2.3, flickAfter: true)
+            popups.append(FloatingPopup(style: .heart, x: isLeft ? 0.38 : 0.64, y: 0.28, createdAt: now))
+            let cheekLines = [
+                "呜…轻点戳脸蛋嘛喵~",
+                "脸颊软乎乎的，不许乱捏喵~",
+                "咪…被戳得有点害羞啦✦"
+            ]
+            say(cheekLines.randomElement()!, mood: .blush, duration: 3.0)
+
+        case .crown:
+            handlePetClickOrPoke()
+        }
+    }
+
+    /// Triggers a crisp, adorable feline wake-up reflex when user returns from dozing/long absence and presses the first key!
+    public func triggerDozingWakeupReflex(priorIdleSeconds: Double, now: Date = Date()) {
+        if !popups.isEmpty {
+            popups.removeAll {
+                if case .sleepZzz = $0.style { return true }
+                return false
+            }
+        }
+        live2dBridge.triggerEarFlutter(.both)
+        live2dBridge.flashEarPosture(.listeningForward, duration: 2.8, flickAfter: false)
+        live2dBridge.flashExpression(.softSurprised, duration: 1.15)
+        if priorIdleSeconds >= 480.0 && speechBubble == nil && now.timeIntervalSince(lastWakeupGreetingAt) >= 120.0 {
+            lastWakeupGreetingAt = now
+            let wakeLines = [
+                "喵？！听见你敲键盘回来啦，精神满满继续喵✦",
+                "呼~ 刚眯了一小觉，马上跟上你的节奏喵✦",
+                "耳朵听到第一声按键啦，欢迎回座喵~"
+            ]
+            say(wakeLines.randomElement()!, mood: nil, duration: 3.4)
+        }
     }
 
     public func handlePetClickOrPoke() {

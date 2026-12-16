@@ -111,9 +111,21 @@ public final class DesktopIslandController {
     private var dragPanelStart: NSPoint?
     private var lastAppliedClickThrough: Bool?
     private var lastAppliedAlpha: CGFloat = -1
+    private var lastAppliedScalePercent: Int = -1
+    private var globalFlagsMonitor: Any?
+    private var localFlagsMonitor: Any?
 
     private let savedOriginXKey = "GemimiPet.CompactOriginX"
     private let savedOriginYKey = "GemimiPet.CompactOriginY"
+
+    deinit {
+        if let globalFlagsMonitor {
+            NSEvent.removeMonitor(globalFlagsMonitor)
+        }
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+        }
+    }
 
     public init(
         state: GameState,
@@ -123,8 +135,10 @@ public final class DesktopIslandController {
         onQuitApp: @escaping () -> Void
     ) {
         self.state = state
-        let width = TypingSpritePetView.widgetWidth
-        let height = TypingSpritePetView.widgetHeight
+        let initSize = TypingSpritePetView.widgetSize(forScalePercent: state.save.widgetScalePercent)
+        let width = initSize.width
+        let height = initSize.height
+        self.lastAppliedScalePercent = state.save.widgetScalePercent
 
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 60, width: 1440, height: 900)
         // Default neatly tucked in bottom-right corner above Dock (classic 打字精灵 spot!)
@@ -186,32 +200,112 @@ public final class DesktopIslandController {
 
         state.$save
             .sink { [weak self] save in
-                self?.syncPanelInteractionAndOpacity(for: save)
+                self?.syncPanelScaleInteractionAndOpacity(for: save)
             }
             .store(in: &cancellables)
+
+        state.$isOptionPeekActive
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.syncPanelScaleInteractionAndOpacity(for: self.state.save)
+            }
+            .store(in: &cancellables)
+
+        installOptionPeekModifierMonitors()
+        installMultiDisplayChangeObserver()
     }
 
-    private func syncPanelInteractionAndOpacity(for save: SavePayload) {
-        let locked = save.clickThroughLocked
-        let activePercent = locked ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
+    private func installOptionPeekModifierMonitors() {
+        let evaluateFlags: (NSEvent.ModifierFlags) -> Void = { [weak self] rawFlags in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.state.save.clickThroughLocked else {
+                    if self.state.isOptionPeekActive {
+                        self.state.isOptionPeekActive = false
+                    }
+                    return
+                }
+                let mods = rawFlags.intersection(.deviceIndependentFlagsMask)
+                // Holding `Option` (⌥) without Command/Control temporarily unlocks mouse interaction!
+                let shouldPeek = mods.contains(.option) && !mods.contains(.command) && !mods.contains(.control)
+                if self.state.isOptionPeekActive != shouldPeek {
+                    self.state.isOptionPeekActive = shouldPeek
+                }
+            }
+        }
+
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
+            evaluateFlags(event.modifierFlags)
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            evaluateFlags(event.modifierFlags)
+            return event
+        }
+    }
+
+    private func installMultiDisplayChangeObserver() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clampPanelOntoAvailableScreens()
+            }
+        }
+    }
+
+    /// Ensures Hakimi never gets stranded off-screen when an external display is unplugged or resolution changes.
+    public func clampPanelOntoAvailableScreens() {
+        let current = panel.frame
+        let clamped = Self.clampedFrame(current)
+        if abs(clamped.origin.x - current.origin.x) > 0.5 || abs(clamped.origin.y - current.origin.y) > 0.5 {
+            panel.setFrame(clamped, display: true, animate: false)
+            saveOrigin(clamped.origin)
+        }
+    }
+
+    private func syncPanelScaleInteractionAndOpacity(for save: SavePayload) {
+        // 1. Dynamic Widget Scale (`70% ~ 135%`), anchored cleanly to bottom-right corner so Hakimi scales in place!
+        if lastAppliedScalePercent != save.widgetScalePercent {
+            lastAppliedScalePercent = save.widgetScalePercent
+            let newSize = TypingSpritePetView.widgetSize(forScalePercent: save.widgetScalePercent)
+            let oldFrame = panel.frame
+            let anchoredOrigin = NSPoint(
+                x: oldFrame.maxX - newSize.width,
+                y: oldFrame.minY
+            )
+            let resized = Self.clampedFrame(NSRect(origin: anchoredOrigin, size: newSize))
+            panel.setFrame(resized, display: true, animate: false)
+            dragContainerView.frame = NSRect(origin: .zero, size: newSize)
+            saveOrigin(resized.origin)
+        }
+
+        // 2. Click-Through & `Option` (⌥) Temporary Peek-to-Pet Override
+        if !save.clickThroughLocked && state.isOptionPeekActive {
+            state.isOptionPeekActive = false
+        }
+        let effectiveLocked = save.clickThroughLocked && !state.isOptionPeekActive
+        let activePercent = effectiveLocked ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
         let clampedPercent = min(max(activePercent, 25), 100)
         let targetAlpha = CGFloat(clampedPercent) / 100.0
 
         let isInitialSync = (lastAppliedClickThrough == nil)
-        let modeChanged = (lastAppliedClickThrough != locked)
+        let modeChanged = (lastAppliedClickThrough != effectiveLocked)
         let alphaChanged = abs(lastAppliedAlpha - targetAlpha) >= 0.001
 
         guard isInitialSync || modeChanged || alphaChanged else { return }
 
-        lastAppliedClickThrough = locked
+        lastAppliedClickThrough = effectiveLocked
         lastAppliedAlpha = targetAlpha
 
-        panel.ignoresMouseEvents = locked
-        dragContainerView.isClickThroughEnabled = locked
+        panel.ignoresMouseEvents = effectiveLocked
+        dragContainerView.isClickThroughEnabled = effectiveLocked
 
         if !isInitialSync && modeChanged {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
+                ctx.duration = 0.14
                 self.panel.animator().alphaValue = targetAlpha
             }
         } else {
@@ -228,14 +322,13 @@ public final class DesktopIslandController {
     }
 
     public func resetPositionToCorner() {
-        let width = TypingSpritePetView.widgetWidth
-        let height = TypingSpritePetView.widgetHeight
+        let size = TypingSpritePetView.widgetSize(forScalePercent: state.save.widgetScalePercent)
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 60, width: 1440, height: 900)
         let newRect = NSRect(
-            x: screenFrame.maxX - width - 28,
+            x: screenFrame.maxX - size.width - 28,
             y: screenFrame.minY + 12,
-            width: width,
-            height: height
+            width: size.width,
+            height: size.height
         )
         panel.setFrame(newRect, display: true, animate: true)
         saveOrigin(newRect.origin)

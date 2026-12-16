@@ -647,4 +647,119 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
             )
         }
     }
+
+    func testSpatialTouchWakeupScaleOptionPeekZeroIdleChurnAndStarPendantProof() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("GemimiPetV15Polish_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let saveURL = tempDir.appendingPathComponent("save_v2.json")
+        let state = GameState(saveFileURL: saveURL, loadExisting: false)
+        let brain = GardenerBrain(state: state)
+        let t0 = Date()
+
+        // 1. Verify ZERO spurious `@Published` emissions during calm steady-state `GardenerBrain.step` ticks!
+        state.currentMood = .happy
+        state.activeExpression = .neutral
+        // Warm up initial circadian sync tick once
+        brain.step(dt: 0.25, now: t0)
+
+        var changeEmissions = 0
+        let sub = state.objectWillChange.sink { _ in
+            changeEmissions += 1
+        }
+        for i in 1...12 {
+            brain.step(dt: 0.25, now: t0.addingTimeInterval(Double(i) * 0.25))
+        }
+        XCTAssertEqual(changeEmissions, 0, "Calm idle ticks must trigger ZERO spurious @Published SwiftUI re-renders!")
+
+        // Also verify active typing step ticks do NOT spam @Published `save`!
+        state.lastKeystrokeAt = t0.addingTimeInterval(4.0)
+        changeEmissions = 0
+        for i in 1...16 {
+            brain.step(dt: 0.25, now: t0.addingTimeInterval(4.0 + Double(i) * 0.25))
+        }
+        XCTAssertEqual(changeEmissions, 0, "Steady active companion ticks must emit ZERO spurious @Published saves!")
+        _ = sub
+
+        // 2. Verify Widget Scale clamping (`70...135`), sizing & persistence + Option-Peek click-through override
+        state.setWidgetScalePercent(50)
+        XCTAssertEqual(state.save.widgetScalePercent, 70)
+        state.setWidgetScalePercent(180)
+        XCTAssertEqual(state.save.widgetScalePercent, 135)
+        state.setWidgetScalePercent(115)
+        XCTAssertEqual(TypingSpritePetView.spriteSize(forScalePercent: 115), 255)
+
+        state.setWidgetOpacityPercent(95)
+        state.setClickThroughOpacityPercent(60)
+        state.save.clickThroughLocked = true
+        state.isOptionPeekActive = false
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.60, accuracy: 0.001)
+        state.isOptionPeekActive = true
+        XCTAssertEqual(state.effectiveWidgetOpacity, 0.95, accuracy: 0.001)
+        state.isOptionPeekActive = false
+        state.save.clickThroughLocked = false
+        state.persistSave()
+
+        let reloaded = GameState(saveFileURL: saveURL, loadExisting: true)
+        XCTAssertEqual(reloaded.save.widgetScalePercent, 115)
+
+        // 3. Verify Anatomical Spatial Touch Zones (tailTip / chin / leftCheek / rightCheek / 4-poke pout)
+        XCTAssertEqual(GameState.classifyTouchZone(nx: 0.16, ny: 0.52), .tailTip)
+        XCTAssertEqual(GameState.classifyTouchZone(nx: 0.51, ny: 0.56), .chin)
+        XCTAssertEqual(GameState.classifyTouchZone(nx: 0.36, ny: 0.48), .leftCheek)
+        XCTAssertEqual(GameState.classifyTouchZone(nx: 0.65, ny: 0.48), .rightCheek)
+        XCTAssertEqual(GameState.classifyTouchZone(nx: 0.50, ny: 0.25), .crown)
+
+        state.handleSpatialPetTouch(nx: 0.16, ny: 0.52, now: t0.addingTimeInterval(10))
+        XCTAssertEqual(state.activeExpression, .softSurprised)
+
+        state.handleSpatialPetTouch(nx: 0.51, ny: 0.56, now: t0.addingTimeInterval(13))
+        XCTAssertEqual(state.activeExpression, .cozyPeace)
+
+        state.handleSpatialPetTouch(nx: 0.36, ny: 0.48, now: t0.addingTimeInterval(16))
+        XCTAssertEqual(state.activeExpression, .shyBlush)
+
+        // 4. Verify Long-Absence (>8 min) Doze -> Crisp First-Keystroke Wake-Up Reflex!
+        state.speechBubble = nil
+        state.lastKeystrokeAt = nil
+        state.typingCombo = 0
+        brain.step(dt: 500.0, now: t0.addingTimeInterval(520))
+        XCTAssertTrue(state.isCozyDozing)
+        brain.step(dt: 3.0, now: t0.addingTimeInterval(523))
+        XCTAssertTrue(state.popups.contains { if case .sleepZzz = $0.style { return true }; return false })
+
+        brain.handleUserKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: t0.addingTimeInterval(524))
+        XCTAssertFalse(state.isCozyDozing)
+        XCTAssertFalse(state.popups.contains { if case .sleepZzz = $0.style { return true }; return false }, "Wake-up must immediately clear sleep zZz popups")
+        XCTAssertNotNil(state.speechBubble, "Returning after >=8 min absence must greet user warmly on first keystroke")
+
+        // 5. Render zoomed 3-panel Metal GPU proof of Star Hairclip Twin-Pendant Micro-Sway!
+        let coord = Live2DPetMetalView.Coordinator()
+        guard coord.device != nil else { return }
+        let whiteBG = MTLClearColorMake(1.0, 1.0, 1.0, 1.0)
+        let pLeft  = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: 640, expression: .neutral, overridePendulumX: -0.055, bgColor: whiteBG))
+        let pRest  = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: 640, expression: .neutral, overridePendulumX:  0.000, bgColor: whiteBG))
+        let pRight = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: 640, expression: .neutral, overridePendulumX:  0.055, bgColor: whiteBG))
+
+        if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
+            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let cropRect = CGRect(x: 385, y: 120, width: 145, height: 175)
+            let cw = 145, ch = 175
+            let ctx = try XCTUnwrap(CGContext(
+                data: nil, width: cw * 3, height: ch, bitsPerComponent: 8, bytesPerRow: cw * 3 * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            for (idx, cg) in [pLeft, pRest, pRight].enumerated() {
+                if let cropped = cg.cropping(to: cropRect) {
+                    ctx.draw(cropped, in: CGRect(x: idx * cw, y: 0, width: cw, height: ch))
+                }
+            }
+            let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(ctx.makeImage()))
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(
+                to: URL(fileURLWithPath: "\(scratchDir)/metal_star_pendant_sway_proof.png")
+            )
+        }
+    }
 }

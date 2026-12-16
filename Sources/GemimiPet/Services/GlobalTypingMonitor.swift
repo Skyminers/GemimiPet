@@ -248,11 +248,14 @@ public final class GlobalTypingMonitor {
 
         _ = tryActivateGlobalBackend()
 
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = (activeBackend != .none) ? 3.5 : 1.4
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.pollBackendHealth()
             }
         }
+        timer.tolerance = 0.5
+        pollTimer = timer
     }
 
     public func stop() {

@@ -7,9 +7,10 @@ public struct NestDashboardView: View {
     public let onQuitApp: () -> Void
 
     @State private var agyPluginInstalled: Bool = AntigravityBridgeService.isGlobalPluginInstalled()
+    @State private var launchAtLoginEnabled: Bool = LaunchAtLoginManager.isEnabled
 
     public static let panelWidth: CGFloat = 312
-    public static let panelHeight: CGFloat = 338
+    public static let panelHeight: CGFloat = 382
 
     private let accent = Color(red: 0.49, green: 0.41, blue: 0.88)
     private let cyanAccent = Color(red: 0.14, green: 0.62, blue: 0.80)
@@ -46,6 +47,7 @@ public struct NestDashboardView: View {
         .foregroundStyle(textPrimary)
         .onAppear {
             agyPluginInstalled = AntigravityBridgeService.isGlobalPluginInstalled()
+            launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
             state.rolloverDailyPulseIfNeeded()
         }
     }
@@ -73,7 +75,7 @@ public struct NestDashboardView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(state.save.clickThroughLocked ? "关闭鼠标穿透" : "开启鼠标穿透")
+            .help(state.save.clickThroughLocked ? "关闭鼠标穿透（穿透时按住 ⌥ 可临时互动）" : "开启鼠标穿透（按住 ⌥ 可临时互动）")
 
             Button(action: onQuitApp) {
                 Image(systemName: "power")
@@ -100,17 +102,6 @@ public struct NestDashboardView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(cyanAccent.opacity(0.12)))
-        } else if state.hasUncommittedCheckpointBookmark {
-            HStack(spacing: 3.5) {
-                Image(systemName: "bookmark.fill")
-                    .font(.system(size: 8.5, weight: .bold))
-                Text("待存星签")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-            }
-            .foregroundStyle(Color(red: 0.85, green: 0.52, blue: 0.12))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(Color(red: 0.96, green: 0.72, blue: 0.22).opacity(0.16)))
         } else {
             Text("安静陪伴中")
                 .font(.system(size: 10, weight: .medium, design: .rounded))
@@ -121,7 +112,7 @@ public struct NestDashboardView: View {
         }
     }
 
-    // MARK: - 2. Today's Flow Pulse Card
+    // MARK: - 2. Today's Clean Pulse Card (Keystrokes + AI Completions)
 
     private var dailyPulseCard: some View {
         HStack(spacing: 0) {
@@ -131,18 +122,8 @@ public struct NestDashboardView: View {
             )
             Divider().frame(height: 26)
             pulseMetric(
-                value: state.save.dailyPulse.formattedFlowDuration,
-                label: "有效心流"
-            )
-            Divider().frame(height: 26)
-            pulseMetric(
                 value: "\(state.save.dailyPulse.aiTasksCompleted)",
                 label: "AI 完工"
-            )
-            Divider().frame(height: 26)
-            pulseMetric(
-                value: "\(state.save.dailyPulse.gitCommitsToday)",
-                label: "Git 星签"
             )
         }
         .padding(.vertical, 10)
@@ -402,11 +383,15 @@ public struct NestDashboardView: View {
         return state.save.inputMode.detailSubtitle
     }
 
-    // MARK: - 4. Footer Preferences Area (Dual Opacity Sliders + Reset Position)
+    // MARK: - 4. Footer Preferences Area (Widget Scale + Dual Opacity Sliders + Launch-at-Login + Reset Position)
 
     private var footerRow: some View {
         VStack(spacing: 8) {
             VStack(spacing: 6) {
+                scaleSliderRow()
+
+                Divider()
+
                 opacitySliderRow(
                     icon: "hand.point.up.left",
                     title: "常规透明度",
@@ -432,9 +417,29 @@ public struct NestDashboardView: View {
             .background(cardSurface)
 
             HStack(spacing: 6) {
-                Text("拖动桌宠可自由摆位")
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                if LaunchAtLoginManager.isSupportedAppBundle {
+                    Button {
+                        let next = !launchAtLoginEnabled
+                        _ = LaunchAtLoginManager.setEnabled(next)
+                        launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: launchAtLoginEnabled ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(launchAtLoginEnabled ? accent : .secondary)
+                            Text("开机自启")
+                                .font(.system(size: 10.5, weight: launchAtLoginEnabled ? .semibold : .medium, design: .rounded))
+                                .foregroundStyle(launchAtLoginEnabled ? textPrimary : .secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("穿透按住 ⌥ 摸猫")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
 
                 Spacer(minLength: 4)
 
@@ -442,15 +447,53 @@ public struct NestDashboardView: View {
                     onResetPosition()
                 } label: {
                     Text("归位右下角")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(accent)
-                        .padding(.vertical, 3)
-                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2.5)
+                        .padding(.horizontal, 4)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 3)
+        }
+    }
+
+    private func scaleSliderRow() -> some View {
+        let percent = state.save.widgetScalePercent
+        return HStack(spacing: 6) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 14)
+
+            Text("挂件大小")
+                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                .foregroundStyle(textPrimary)
+                .lineLimit(1)
+
+            Slider(
+                value: Binding(
+                    get: { Double(percent) },
+                    set: { state.setWidgetScalePercent(Int($0.rounded())) }
+                ),
+                in: 70...135,
+                step: 1
+            )
+            .controlSize(.mini)
+            .tint(accent)
+
+            Button {
+                state.setWidgetScalePercent(100)
+            } label: {
+                Text("\(percent)%")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .frame(width: 34, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击恢复默认 100%")
         }
     }
 

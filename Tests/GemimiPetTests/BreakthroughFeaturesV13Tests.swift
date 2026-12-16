@@ -149,78 +149,7 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         XCTAssertTrue(state.live2dBridge.activeWisps.isEmpty)
     }
 
-    // MARK: - 4. Git Commit Constellation Fireworks & Throttled Checkpoint Star-Bookmark
-
-    func testGitReflogCommitDetectionIgnoresCheckoutAndCheckpointWhisperThrottlesOnce() throws {
-        let (state, brain, _, tempDir) = makeIsolatedEnvironment()
-        let gitMonitor = GitWorkspacePulseMonitor()
-        defer {
-            gitMonitor.stop()
-            brain.stop()
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-
-        let logsDir = tempDir.appendingPathComponent(".git/logs", isDirectory: true)
-        try FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
-        let headLogURL = logsDir.appendingPathComponent("HEAD")
-        // Pre-existing historical commit must NOT replay upon attach
-        let initialHistory = "0000 1111 Dev <d@e.com> 1700000000 +0800\tcommit (initial): init project\n"
-        try initialHistory.write(to: headLogURL, atomically: true, encoding: .utf8)
-
-        gitMonitor.onRepoTrackingChanged = { state.isGitRepoTracked = $0 }
-        gitMonitor.onCommitDetected = { summary in
-            brain.triggerGitCommitCelebration(summary: summary)
-        }
-
-        let subDir = tempDir.appendingPathComponent("Sources/Feature", isDirectory: true)
-        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
-        gitMonitor.attachToWorkspace(path: subDir.path)
-        XCTAssertTrue(state.isGitRepoTracked)
-        XCTAssertEqual(state.save.dailyPulse.gitCommitsToday, 0)
-
-        // 1. Simulate long uncommitted coding streak (>= 45m & >= 600 keys) -> whispers once, sets bookmark!
-        state.keystrokesSinceLastCommit = 605
-        state.flowSecondsSinceLastCommit = 45 * 60 - 1
-        let now = Date()
-        brain.handleUserKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: now)
-        brain.step(dt: 5.0, now: now.addingTimeInterval(1))
-        XCTAssertTrue(state.hasUncommittedCheckpointBookmark)
-        XCTAssertTrue(state.speechBubble?.contains("星签") == true)
-
-        state.speechBubble = nil
-        brain.step(dt: 20.0, now: now.addingTimeInterval(10))
-        XCTAssertNil(state.speechBubble, "Checkpoint reminder must never nag repeatedly in the same commit cycle")
-
-        // 2. Append `checkout:` & `pull:` -> must be ignored!
-        if let h = try? FileHandle(forWritingTo: headLogURL) {
-            _ = try? h.seekToEnd()
-            let nonCommits = """
-            1111 2222 Dev <d@e.com> 1700000100 +0800\tcheckout: moving from main to feat
-            2222 3333 Dev <d@e.com> 1700000200 +0800\tpull: Fast-forward
-            """ + "\n"
-            try? h.write(contentsOf: Data(nonCommits.utf8))
-            try? h.close()
-        }
-        gitMonitor.drainNewReflogLines()
-        XCTAssertEqual(state.save.dailyPulse.gitCommitsToday, 0)
-        XCTAssertTrue(state.hasUncommittedCheckpointBookmark)
-
-        // 3. Append real `commit:` -> triggers 10-star constellation firework, clears bookmark & plays `.gitCommitChord`!
-        state.starlightParticles.removeAll()
-        if let h = try? FileHandle(forWritingTo: headLogURL) {
-            _ = try? h.seekToEnd()
-            let commitLine = "3333 4444 Dev <d@e.com> 1700000300 +0800\tcommit: feat: add cat-star wisps\n"
-            try? h.write(contentsOf: Data(commitLine.utf8))
-            try? h.close()
-        }
-        gitMonitor.drainNewReflogLines()
-        XCTAssertEqual(state.save.dailyPulse.gitCommitsToday, 1)
-        XCTAssertFalse(state.hasUncommittedCheckpointBookmark)
-        XCTAssertEqual(state.starlightParticles.count, 10)
-        XCTAssertTrue(state.speechBubble?.contains("feat: add cat-star") == true)
-    }
-
-    // MARK: - 5. Drag-and-Drop Purifier & Antigravity Diagnostic Prompt Formatter
+    // MARK: - 4. Drag-and-Drop Purifier & Antigravity Diagnostic Prompt Formatter
 
     func testDropPayloadAnalyzerJSONPrettyPrintANSIStripAndMarkdownFileLinks() {
         // 1. Minified JSON -> sorted pretty JSON
@@ -404,10 +333,6 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         state.executeDropPurifyCopy()
         XCTAssertEqual(state.live2dBridge.lastSignatureMotion, .dropMagicPurify)
         XCTAssertEqual(state.starlightParticles.count, 6)
-
-        // 6. Git commit firework celebration
-        brain.triggerGitCommitCelebration(summary: "feat: signature motions")
-        XCTAssertEqual(state.live2dBridge.lastSignatureMotion, .gitCommitCelebrate)
     }
 
     func testBackgroundTaskLaunchAnimationAndFullyIdleFalseSentinelWatch() throws {

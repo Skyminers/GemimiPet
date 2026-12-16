@@ -9,19 +9,19 @@ public final class SystemMediaGrooveDetector {
     private var consecutiveActiveSamples: Int = 0
     private var consecutiveQuietSamples: Int = 0
     public private(set) var isGrooving: Bool = false
-
-    public var selfLastPlaybackProvider: (() -> CFAbsoluteTime)?
     public var onGrooveChanged: ((Bool) -> Void)?
 
     public init() {}
 
     public func start() {
         stop()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.pollSystemOutputState()
             }
         }
+        timer.tolerance = 0.5
+        pollTimer = timer
     }
 
     public func stop() {
@@ -36,19 +36,13 @@ public final class SystemMediaGrooveDetector {
     }
 
     private func pollSystemOutputState() {
-        let selfElapsed: TimeInterval
-        if let lastSelf = selfLastPlaybackProvider?(), lastSelf > 0 {
-            selfElapsed = CFAbsoluteTimeGetCurrent() - lastSelf
-        } else {
-            selfElapsed = 999.0
-        }
         let hwRunning = Self.isDefaultOutputDeviceRunning()
-        _ = processExternalAudioRunningSample(hwRunning, selfSoundElapsed: selfElapsed)
+        _ = processExternalAudioRunningSample(hwRunning)
     }
 
-    /// Deterministic state-machine transition (2 consecutive active samples >= ~3.6s enters groove; self-sounds within 0.8s are ignored).
+    /// Deterministic state-machine transition (2 consecutive active samples enters groove).
     @discardableResult
-    public func processExternalAudioRunningSample(_ isRunning: Bool, selfSoundElapsed: TimeInterval) -> Bool {
+    public func processExternalAudioRunningSample(_ isRunning: Bool, selfSoundElapsed: TimeInterval = 999.0) -> Bool {
         if selfSoundElapsed < 0.80 {
             return isGrooving
         }

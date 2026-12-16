@@ -8,7 +8,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var brain: GardenerBrain!
     private var typingMonitor: GlobalTypingMonitor!
     private var agyBridge: AntigravityBridgeService!
-    private var gitPulseMonitor: GitWorkspacePulseMonitor!
     private var mediaGrooveDetector: SystemMediaGrooveDetector!
     private var islandController: DesktopIslandController!
 
@@ -24,14 +23,12 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         let gardenerBrain = GardenerBrain(state: gameState)
         let keyMonitor = GlobalTypingMonitor()
         let bridgeService = AntigravityBridgeService(state: gameState, brain: gardenerBrain)
-        let gitMonitor = GitWorkspacePulseMonitor()
         let grooveDetector = SystemMediaGrooveDetector()
 
         self.state = gameState
         self.brain = gardenerBrain
         self.typingMonitor = keyMonitor
         self.agyBridge = bridgeService
-        self.gitPulseMonitor = gitMonitor
         self.mediaGrooveDetector = grooveDetector
 
         // Ensure global Antigravity plugin (`~/.gemini/config/plugins/gemimi-pet/`) is auto-installed & up-to-date on ANY Mac!
@@ -42,17 +39,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             self.state.isGroovingToMusic = active
             self.state.live2dBridge.setMusicGrooveActive(active)
         }
-
-        gitMonitor.onRepoTrackingChanged = { [weak self] tracked in
-            self?.state.isGitRepoTracked = tracked
-        }
-        gitMonitor.onCommitDetected = { [weak self] summary in
-            self?.brain.triggerGitCommitCelebration(summary: summary)
-        }
-        gameState.onActiveWorkspacePathChanged = { [weak self] path in
-            self?.gitPulseMonitor.attachToWorkspace(path: path)
-        }
-        gitMonitor.attachToWorkspace(path: FileManager.default.currentDirectoryPath)
 
         keyMonitor.onKeyImpact = { [weak self] impact in
             self?.brain.handleUserKeyImpact(impact)
@@ -104,7 +90,6 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
-        gitPulseMonitor?.stop()
         mediaGrooveDetector?.stop()
         agyBridge?.stop()
         typingMonitor?.stop()
