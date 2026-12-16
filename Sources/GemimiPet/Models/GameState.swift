@@ -154,7 +154,7 @@ public struct SavePayload: Codable {
     public var clickThroughOpacityPercent: Int = 78
     public var widgetScalePercent: Int = 100
 
-    public var petNickname: String = "哈基米"
+    public var petNickname: String = "Gemimi"
     public var lastSavedAt: Date = Date()
 
     public init() {}

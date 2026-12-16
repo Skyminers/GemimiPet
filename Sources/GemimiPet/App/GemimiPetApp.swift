@@ -138,10 +138,11 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 self?.quitCleanly()
             }
         )
+        let hostingController = NSHostingController(rootView: dashboardView)
         popover.contentSize = NSSize(width: NestDashboardView.panelWidth, height: NestDashboardView.panelHeight)
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: dashboardView)
+        popover.contentViewController = hostingController
     }
 
     @objc private func handleStatusItemClick(_ sender: AnyObject?) {
