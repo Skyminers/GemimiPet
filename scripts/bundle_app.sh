@@ -37,9 +37,9 @@ cp Sources/GemimiPet/Resources/*.png "${RESOURCES_DIR}/"
 mkdir -p "${RESOURCES_DIR}/antigravity-plugin"
 cp -R integrations/antigravity/gemimi-pet "${RESOURCES_DIR}/antigravity-plugin/"
 
-# Generate macOS AppIcon.icns from character portrait
+# Generate macOS AppIcon.icns from dedicated close-up Gemimi icon artwork
 echo "🎨 Generating AppIcon.icns..."
-swift scripts/generate_icon.swift "Sources/GemimiPet/Resources/hakimi_idle.png" "${RESOURCES_DIR}/AppIcon.icns"
+swift scripts/generate_icon.swift "assets/AppIconArtwork.png" "${RESOURCES_DIR}/AppIcon.icns"
 
 cat > "${CONTENTS_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>

@@ -70,7 +70,7 @@ public enum AnyDecodableValue: Decodable, Equatable {
 @MainActor
 public final class AntigravityBridgeService {
     nonisolated public static let pluginDirectoryName = "gemimi-pet"
-    nonisolated public static let currentPluginVersion = "1.5.1"
+    nonisolated public static let currentPluginVersion = "1.5.2"
 
     private weak var state: GameState?
     private weak var brain: GardenerBrain?

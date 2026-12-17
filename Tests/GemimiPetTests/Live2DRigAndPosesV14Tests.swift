@@ -310,7 +310,9 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
 
         // 3. Emit real Metal GPU proof sheets when `GEMIMI_DUMP_GPU_PROOFS=1` is set
         if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
-            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let scratchDir = ProcessInfo.processInfo.environment["GEMIMI_PROOF_DIR"]
+                ?? FileManager.default.temporaryDirectory.path
+            try FileManager.default.createDirectory(atPath: scratchDir, withIntermediateDirectories: true)
 
             func saveStrip(_ imgs: [CGImage], cols: Int, path: String) throws {
                 let rows = (imgs.count + cols - 1) / cols
@@ -383,6 +385,24 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
             }
             if dailyImgs.count == 5 {
                 try saveStrip(dailyImgs, cols: 5, path: "\(scratchDir)/metal_daily_5_new_expressions_5frame.png")
+            }
+
+            // Hero 1024x1024 transparent production 3-pass Metal render (for README banner & showcase)
+            let clearBG = MTLClearColorMake(0.0, 0.0, 0.0, 0.0)
+            if let heroCG = coord.renderOffscreenProofCGImage(
+                size: 1024,
+                expression: .neutral,
+                bodyPose: .idle,
+                headYaw: -0.06,
+                headPitch: 0.02,
+                headTilt: 0.012,
+                time: 0.55,
+                bgColor: clearBG
+            ) {
+                let rep = NSBitmapImageRep(cgImage: heroCG)
+                try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(
+                    to: URL(fileURLWithPath: "\(scratchDir)/metal_gemimi_hero_1024.png")
+                )
             }
         }
     }
@@ -483,7 +503,9 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
 
         // 4. Emit zoomed 6-panel real Metal GPU proof sheet when `GEMIMI_DUMP_GPU_PROOFS=1`
         if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
-            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let scratchDir = ProcessInfo.processInfo.environment["GEMIMI_PROOF_DIR"]
+                ?? FileManager.default.temporaryDirectory.path
+            try FileManager.default.createDirectory(atPath: scratchDir, withIntermediateDirectories: true)
             let cropRect = CGRect(x: 105, y: 15, width: 430, height: 225)
             let frames = [restWhite, restDark, droopWhite, perkWhite, yawWhite, poutWhite]
             let cw = 430, ch = 225, cols = 2, rows = 3
@@ -593,7 +615,9 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
         XCTAssertEqual(countBleed(bListenW, bListenD, xRange: 446..<468, yRange: 156..<174), 0, "Listening right ear outer root must have 0 white gap")
 
         if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
-            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let scratchDir = ProcessInfo.processInfo.environment["GEMIMI_PROOF_DIR"]
+                ?? FileManager.default.temporaryDirectory.path
+            try FileManager.default.createDirectory(atPath: scratchDir, withIntermediateDirectories: true)
             let restW    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, earSampleL: EarMotionSample(), earSampleR: EarMotionSample(), bgColor: whiteBG))
             let dipW     = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .neutral, bodyPose: .idle, earSampleL: dip, earSampleR: dip, bgColor: whiteBG))
             let snapW    = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: size, expression: .happySmile, bodyPose: .idle, earSampleL: snap, earSampleR: snap, bgColor: whiteBG))
@@ -744,7 +768,9 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
         let pRight = try XCTUnwrap(coord.renderOffscreenProofCGImage(size: 640, expression: .neutral, overridePendulumX:  0.055, bgColor: whiteBG))
 
         if ProcessInfo.processInfo.environment["GEMIMI_DUMP_GPU_PROOFS"] == "1" {
-            let scratchDir = "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch"
+            let scratchDir = ProcessInfo.processInfo.environment["GEMIMI_PROOF_DIR"]
+                ?? FileManager.default.temporaryDirectory.path
+            try FileManager.default.createDirectory(atPath: scratchDir, withIntermediateDirectories: true)
             let cropRect = CGRect(x: 385, y: 120, width: 145, height: 175)
             let cw = 145, ch = 175
             let ctx = try XCTUnwrap(CGContext(

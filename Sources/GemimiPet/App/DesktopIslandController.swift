@@ -101,6 +101,136 @@ public final class IslandDragDestinationView: NSView {
     }
 }
 
+/// Detects repeated clicks, hover sweeps, or petting strokes over Gemimi while click-through is locked,
+/// probabilistically triggering a gentle reminder to hold `Option` or disable click-through in the menu.
+public struct ClickThroughHintTracker {
+    public var clickTimestamps: [TimeInterval] = []
+    public var hoverEntryTimestamps: [TimeInterval] = []
+    public var strokeTimestamps: [TimeInterval] = []
+    public var isInsideCharacter: Bool = false
+    public var lastInsideX: CGFloat?
+    public var lastHorizontalDirection: CGFloat = 0
+    public var lastMoveSampleTime: TimeInterval = -1
+    public var lastHintTriggeredAt: TimeInterval = -.infinity
+    public var nextEligibleCheckAt: TimeInterval = -.infinity
+
+    public let hintCooldown: TimeInterval
+    public let missRetryBackoff: TimeInterval
+    public let clickProbability: Double
+    public let hoverProbability: Double
+
+    public init(
+        hintCooldown: TimeInterval = 45.0,
+        missRetryBackoff: TimeInterval = 8.0,
+        clickProbability: Double = 0.72,
+        hoverProbability: Double = 0.55
+    ) {
+        self.hintCooldown = hintCooldown
+        self.missRetryBackoff = missRetryBackoff
+        self.clickProbability = clickProbability
+        self.hoverProbability = hoverProbability
+    }
+
+    public mutating func resetTransientGestures() {
+        clickTimestamps.removeAll()
+        hoverEntryTimestamps.removeAll()
+        strokeTimestamps.removeAll()
+        isInsideCharacter = false
+        lastInsideX = nil
+        lastHorizontalDirection = 0
+    }
+
+    /// Records a mouse click in screen coordinates. Returns `true` when >=3 clicks within 3.5s pass the probability & cooldown gate.
+    public mutating func recordClick(
+        at screenPoint: NSPoint,
+        characterRect: CGRect,
+        now: TimeInterval,
+        canShowHint: Bool = true,
+        roll: () -> Double = { Double.random(in: 0..<1) }
+    ) -> Bool {
+        guard characterRect.contains(screenPoint) else { return false }
+        clickTimestamps.append(now)
+        clickTimestamps.removeAll { now - $0 > 3.5 }
+
+        guard clickTimestamps.count >= 3 else { return false }
+        return evaluateTrigger(probability: clickProbability, now: now, canShowHint: canShowHint, roll: roll)
+    }
+
+    /// Records a cursor movement in screen coordinates.
+    /// Returns `true` when >=3 hover re-entries within 6s OR >=3 back-and-forth petting reversals within 4s pass the gate.
+    public mutating func recordMouseMove(
+        at screenPoint: NSPoint,
+        characterRect: CGRect,
+        now: TimeInterval,
+        canShowHint: Bool = true,
+        roll: () -> Double = { Double.random(in: 0..<1) }
+    ) -> Bool {
+        if lastMoveSampleTime >= 0 && (now - lastMoveSampleTime) < 0.055 {
+            return false
+        }
+        lastMoveSampleTime = now
+
+        let inside = characterRect.contains(screenPoint)
+        var reachedThreshold = false
+
+        if inside && !isInsideCharacter {
+            hoverEntryTimestamps.append(now)
+            hoverEntryTimestamps.removeAll { now - $0 > 6.0 }
+            lastInsideX = screenPoint.x
+            lastHorizontalDirection = 0
+            if hoverEntryTimestamps.count >= 3 {
+                reachedThreshold = true
+            }
+        } else if inside && isInsideCharacter {
+            if let prevX = lastInsideX {
+                let dx = screenPoint.x - prevX
+                if abs(dx) >= 22 {
+                    let dir: CGFloat = dx > 0 ? 1 : -1
+                    if lastHorizontalDirection != 0 && dir != lastHorizontalDirection {
+                        strokeTimestamps.append(now)
+                        strokeTimestamps.removeAll { now - $0 > 4.0 }
+                        if strokeTimestamps.count >= 3 {
+                            reachedThreshold = true
+                        }
+                    }
+                    lastHorizontalDirection = dir
+                    lastInsideX = screenPoint.x
+                }
+            } else {
+                lastInsideX = screenPoint.x
+            }
+        } else {
+            lastInsideX = nil
+            lastHorizontalDirection = 0
+        }
+
+        isInsideCharacter = inside
+        guard reachedThreshold else { return false }
+        return evaluateTrigger(probability: hoverProbability, now: now, canShowHint: canShowHint, roll: roll)
+    }
+
+    private mutating func evaluateTrigger(
+        probability: Double,
+        now: TimeInterval,
+        canShowHint: Bool,
+        roll: () -> Double
+    ) -> Bool {
+        guard canShowHint else { return false }
+        guard (now - lastHintTriggeredAt) >= hintCooldown else { return false }
+        guard now >= nextEligibleCheckAt else { return false }
+
+        resetTransientGestures()
+        if roll() < probability {
+            lastHintTriggeredAt = now
+            nextEligibleCheckAt = now + hintCooldown
+            return true
+        } else {
+            nextEligibleCheckAt = now + missRetryBackoff
+            return false
+        }
+    }
+}
+
 @MainActor
 public final class DesktopIslandController {
     public let panel: NonActivatingIslandPanel
@@ -114,16 +244,27 @@ public final class DesktopIslandController {
     private var lastAppliedScalePercent: Int = -1
     private var globalFlagsMonitor: Any?
     private var localFlagsMonitor: Any?
+    private var clickThroughHintMonitor: Any?
+    private var optionReleaseWatchdog: Timer?
+    private var clickThroughHintTracker = ClickThroughHintTracker()
+    private var screenChangeObserver: NSObjectProtocol?
 
     private let savedOriginXKey = "GemimiPet.CompactOriginX"
     private let savedOriginYKey = "GemimiPet.CompactOriginY"
 
     deinit {
+        optionReleaseWatchdog?.invalidate()
         if let globalFlagsMonitor {
             NSEvent.removeMonitor(globalFlagsMonitor)
         }
         if let localFlagsMonitor {
             NSEvent.removeMonitor(localFlagsMonitor)
+        }
+        if let clickThroughHintMonitor {
+            NSEvent.removeMonitor(clickThroughHintMonitor)
+        }
+        if let screenChangeObserver {
+            NotificationCenter.default.removeObserver(screenChangeObserver)
         }
     }
 
@@ -200,15 +341,28 @@ public final class DesktopIslandController {
 
         state.$save
             .sink { [weak self] save in
-                self?.syncPanelScaleInteractionAndOpacity(for: save)
+                guard let self else { return }
+                let effectivePeek = save.clickThroughLocked && self.state.isOptionPeekActive
+                self.syncPanelScaleInteractionAndOpacity(for: save, optionPeekActive: effectivePeek)
+                if !save.clickThroughLocked && self.state.isOptionPeekActive {
+                    self.stopOptionReleaseWatchdog()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.state.isOptionPeekActive = false
+                    }
+                }
             }
             .store(in: &cancellables)
 
         state.$isOptionPeekActive
             .removeDuplicates()
-            .sink { [weak self] _ in
+            .sink { [weak self] isOptionPeekActive in
+                // IMPORTANT: `@Published` emits in `willSet` (BEFORE backing storage updates),
+                // so we MUST use the emitted `isOptionPeekActive` value instead of reading `self.state.isOptionPeekActive`!
                 guard let self else { return }
-                self.syncPanelScaleInteractionAndOpacity(for: self.state.save)
+                if !isOptionPeekActive {
+                    self.stopOptionReleaseWatchdog()
+                }
+                self.syncPanelScaleInteractionAndOpacity(for: self.state.save, optionPeekActive: isOptionPeekActive)
             }
             .store(in: &cancellables)
 
@@ -216,36 +370,156 @@ public final class DesktopIslandController {
         installMultiDisplayChangeObserver()
     }
 
+    public static func shouldActivateOptionPeek(for rawFlags: NSEvent.ModifierFlags) -> Bool {
+        let mods = rawFlags.intersection(.deviceIndependentFlagsMask)
+        // Holding `Option` (⌥) without Command/Control temporarily unlocks mouse interaction!
+        return mods.contains(.option) && !mods.contains(.command) && !mods.contains(.control)
+    }
+
+    public func handleOptionModifierFlags(_ rawFlags: NSEvent.ModifierFlags, armReleaseWatchdog: Bool = false) {
+        guard state.save.clickThroughLocked else {
+            stopOptionReleaseWatchdog()
+            if state.isOptionPeekActive {
+                state.isOptionPeekActive = false
+            }
+            return
+        }
+        let shouldPeek = Self.shouldActivateOptionPeek(for: rawFlags)
+        if state.isOptionPeekActive != shouldPeek {
+            state.isOptionPeekActive = shouldPeek
+        }
+        if shouldPeek && armReleaseWatchdog {
+            armOptionReleaseWatchdogIfNeeded()
+        } else if !shouldPeek {
+            stopOptionReleaseWatchdog()
+        }
+    }
+
     private func installOptionPeekModifierMonitors() {
-        let evaluateFlags: (NSEvent.ModifierFlags) -> Void = { [weak self] rawFlags in
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard self.state.save.clickThroughLocked else {
-                    if self.state.isOptionPeekActive {
-                        self.state.isOptionPeekActive = false
-                    }
-                    return
-                }
-                let mods = rawFlags.intersection(.deviceIndependentFlagsMask)
-                // Holding `Option` (⌥) without Command/Control temporarily unlocks mouse interaction!
-                let shouldPeek = mods.contains(.option) && !mods.contains(.command) && !mods.contains(.control)
-                if self.state.isOptionPeekActive != shouldPeek {
-                    self.state.isOptionPeekActive = shouldPeek
-                }
+                self?.handleOptionModifierFlags(flags, armReleaseWatchdog: true)
             }
         }
-
-        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { event in
-            evaluateFlags(event.modifierFlags)
-        }
-        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-            evaluateFlags(event.modifierFlags)
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags
+            Task { @MainActor [weak self] in
+                self?.handleOptionModifierFlags(flags, armReleaseWatchdog: true)
+            }
             return event
         }
     }
 
+    /// Lightweight guard that ONLY runs while `Option` is actively held (0 CPU when idle),
+    /// ensuring click-through always restores even if a modal menu or Space switch swallows a key-up `.flagsChanged` event.
+    private func armOptionReleaseWatchdogIfNeeded() {
+        guard optionReleaseWatchdog == nil else { return }
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.state.save.clickThroughLocked, self.state.isOptionPeekActive else {
+                    self.stopOptionReleaseWatchdog()
+                    return
+                }
+                if !Self.shouldActivateOptionPeek(for: NSEvent.modifierFlags) {
+                    self.stopOptionReleaseWatchdog()
+                    self.state.isOptionPeekActive = false
+                }
+            }
+        }
+        timer.tolerance = 0.04
+        RunLoop.main.add(timer, forMode: .common)
+        optionReleaseWatchdog = timer
+    }
+
+    private func stopOptionReleaseWatchdog() {
+        optionReleaseWatchdog?.invalidate()
+        optionReleaseWatchdog = nil
+    }
+
+    /// Tight visible silhouette rect for Gemimi in screen coordinates (excludes empty top speech-bubble sky).
+    public func characterScreenRect() -> CGRect {
+        let s = TypingSpritePetView.spriteSize(forScalePercent: state.save.widgetScalePercent)
+        let frame = panel.frame
+        return CGRect(
+            x: frame.midX - s * 0.36,
+            y: frame.minY + s * 0.04,
+            width: s * 0.72,
+            height: s * 0.84
+        )
+    }
+
+    private func setClickThroughHintMonitorActive(_ active: Bool) {
+        if active {
+            guard clickThroughHintMonitor == nil else { return }
+            clickThroughHintTracker.resetTransientGestures()
+            var lastMoveUptime: TimeInterval = 0
+            clickThroughHintMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown]) { [weak self] event in
+                let eventType = event.type
+                let now = ProcessInfo.processInfo.systemUptime
+                if eventType == .mouseMoved {
+                    if now - lastMoveUptime < 0.065 { return }
+                    lastMoveUptime = now
+                }
+                let screenPoint = NSEvent.mouseLocation
+                Task { @MainActor [weak self] in
+                    self?.handleClickThroughGlobalPointerEvent(type: eventType, screenPoint: screenPoint, now: now)
+                }
+            }
+        } else {
+            if let monitor = clickThroughHintMonitor {
+                NSEvent.removeMonitor(monitor)
+                clickThroughHintMonitor = nil
+            }
+            clickThroughHintTracker.resetTransientGestures()
+        }
+    }
+
+    private func handleClickThroughGlobalPointerEvent(
+        type: NSEvent.EventType,
+        screenPoint: NSPoint,
+        now: TimeInterval
+    ) {
+        guard state.save.clickThroughLocked, !state.isOptionPeekActive else { return }
+        let charRect = characterScreenRect()
+        let canShowHint = (state.speechBubble == nil && state.pendingDropOffer == nil)
+
+        let triggered: Bool
+        switch type {
+        case .leftMouseDown:
+            triggered = clickThroughHintTracker.recordClick(
+                at: screenPoint,
+                characterRect: charRect,
+                now: now,
+                canShowHint: canShowHint
+            )
+        case .mouseMoved:
+            triggered = clickThroughHintTracker.recordMouseMove(
+                at: screenPoint,
+                characterRect: charRect,
+                now: now,
+                canShowHint: canShowHint
+            )
+        default:
+            triggered = false
+        }
+
+        if triggered {
+            presentClickThroughInteractionHint()
+        }
+    }
+
+    private func presentClickThroughInteractionHint() {
+        let duration: TimeInterval = 4.6
+        let line = DialogueBank.randomClickThroughHint()
+        state.say(line, mood: .happy, duration: duration)
+        state.live2dBridge.flashExpression(.gentleSmile, duration: 3.4)
+        state.live2dBridge.triggerEarFlutter(Bool.random() ? .left : .right)
+    }
+
     private func installMultiDisplayChangeObserver() {
-        NotificationCenter.default.addObserver(
+        screenChangeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
@@ -266,7 +540,7 @@ public final class DesktopIslandController {
         }
     }
 
-    private func syncPanelScaleInteractionAndOpacity(for save: SavePayload) {
+    private func syncPanelScaleInteractionAndOpacity(for save: SavePayload, optionPeekActive: Bool) {
         // 1. Dynamic Widget Scale (`70% ~ 135%`), anchored cleanly to bottom-right corner so Hakimi scales in place!
         if lastAppliedScalePercent != save.widgetScalePercent {
             lastAppliedScalePercent = save.widgetScalePercent
@@ -283,10 +557,9 @@ public final class DesktopIslandController {
         }
 
         // 2. Click-Through & `Option` (⌥) Temporary Peek-to-Pet Override
-        if !save.clickThroughLocked && state.isOptionPeekActive {
-            state.isOptionPeekActive = false
-        }
-        let effectiveLocked = save.clickThroughLocked && !state.isOptionPeekActive
+        let effectiveLocked = save.clickThroughLocked && !optionPeekActive
+        setClickThroughHintMonitorActive(effectiveLocked)
+
         let activePercent = effectiveLocked ? save.clickThroughOpacityPercent : save.widgetOpacityPercent
         let clampedPercent = min(max(activePercent, 25), 100)
         let targetAlpha = CGFloat(clampedPercent) / 100.0

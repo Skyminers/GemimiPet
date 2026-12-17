@@ -6,6 +6,14 @@ import XCTest
 @MainActor
 final class SakugaUIV15Tests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        let app = NSApplication.shared
+        if app.activationPolicy() == .prohibited {
+            app.setActivationPolicy(.accessory)
+        }
+    }
+
     func testSakugaMenuBarSourceContainsZeroJapaneseCharacters() throws {
         let testFile = URL(fileURLWithPath: #filePath)
         let repoRoot = testFile
@@ -173,8 +181,16 @@ final class SakugaUIV15Tests: XCTestCase {
         ctx.draw(cg3, in: CGRect(x: pad, y: pad, width: expectedW, height: expectedH))
         ctx.draw(cg4, in: CGRect(x: pad * 2 + expectedW, y: pad, width: expectedW, height: expectedH))
 
-        if let sheet = ctx.makeImage() {
-            let outURL = URL(fileURLWithPath: "/Users/sky_miner/.gemini/antigravity/brain/e474b0d9-1f4d-4191-bdaa-ee5033ccce71/scratch/grid_locked_panel_proof_sheet.png")
+        let sheet = try XCTUnwrap(ctx.makeImage(), "Failed to compose 2x2 alignment proof sheet")
+        XCTAssertEqual(sheet.width, totalW)
+        XCTAssertEqual(sheet.height, totalH)
+
+        if ProcessInfo.processInfo.environment["GEMIMI_DUMP_UI_PROOFS"] == "1" {
+            let outDir = ProcessInfo.processInfo.environment["GEMIMI_PROOF_DIR"]
+                ?? FileManager.default.temporaryDirectory.path
+            let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let outURL = dirURL.appendingPathComponent("grid_locked_panel_proof_sheet.png")
             let rep = NSBitmapImageRep(cgImage: sheet)
             if let png = rep.representation(using: .png, properties: [:]) {
                 try png.write(to: outURL)

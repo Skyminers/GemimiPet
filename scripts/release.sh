@@ -21,8 +21,12 @@ DMG_PATH="${DIST_DIR}/${DMG_NAME}"
 ZIP_PATH="${DIST_DIR}/${ZIP_NAME}"
 CHECKSUM_PATH="${DIST_DIR}/SHA256SUMS.txt"
 
-echo "🧪 Step 1/4: Running unit test suite..."
-swift test
+if [[ "${SKIP_TESTS:-0}" == "1" ]]; then
+    echo "🧪 Step 1/4: Skipping unit test suite (SKIP_TESTS=1)..."
+else
+    echo "🧪 Step 1/4: Running unit test suite..."
+    swift test
+fi
 
 echo "📦 Step 2/4: Building ${APP_NAME}.app (v${VERSION}, ${PLATFORM_TAG})..."
 rm -rf "${DIST_DIR}"
@@ -46,12 +50,26 @@ trap 'rm -rf "${STAGE_DIR}"' EXIT
 cp -R "${APP_BUNDLE}" "${STAGE_DIR}/"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
-hdiutil create \
-    -volname "星芒哈基米 ${VERSION}" \
-    -srcfolder "${STAGE_DIR}" \
-    -ov \
-    -format UDZO \
-    "${DMG_PATH}" >/dev/null
+# Retry hdiutil create up to 4 times to survive transient XProtect / diskimages resource-busy contention in CI
+DMG_CREATED=0
+for attempt in 1 2 3 4; do
+    rm -f "${DMG_PATH}"
+    if hdiutil create \
+        -volname "星芒哈基米 ${VERSION}" \
+        -srcfolder "${STAGE_DIR}" \
+        -ov \
+        -format UDZO \
+        "${DMG_PATH}" >/dev/null; then
+        DMG_CREATED=1
+        break
+    fi
+    echo "⚠️  hdiutil create attempt ${attempt}/4 failed; retrying in 3s..." >&2
+    sleep 3
+done
+if [[ "${DMG_CREATED}" != "1" ]]; then
+    echo "❌ Failed to create DMG after 4 attempts." >&2
+    exit 1
+fi
 
 ditto -c -k --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
 

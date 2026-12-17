@@ -1,8 +1,17 @@
+import AppKit
 import XCTest
 @testable import GemimiPet
 
 @MainActor
 final class BreakthroughFeaturesV13Tests: XCTestCase {
+
+    override func setUp() {
+        super.setUp()
+        let app = NSApplication.shared
+        if app.activationPolicy() == .prohibited {
+            app.setActivationPolicy(.accessory)
+        }
+    }
 
     private func makeIsolatedEnvironment() -> (GameState, GardenerBrain, AntigravityBridgeService, URL) {
         let tempDir = FileManager.default.temporaryDirectory
@@ -430,6 +439,7 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
             onOpenPopover: {},
             onQuitApp: {}
         )
+        defer { controller.panel.close() }
         XCTAssertFalse(controller.panel.ignoresMouseEvents)
         XCTAssertEqual(Double(controller.panel.alphaValue), 0.92, accuracy: 0.01)
 
@@ -442,10 +452,82 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         XCTAssertEqual(Double(controller.panel.alphaValue), 0.38, accuracy: 0.01)
         XCTAssertEqual(state.save.widgetOpacityPercent, 84)
 
+        // 2c. Regression check for @Published willSet Option-peek inversion bug:
+        // Holding Option MUST unlock immediately (not on release!), and releasing MUST re-lock immediately!
+        controller.handleOptionModifierFlags(.option)
+        XCTAssertTrue(state.isOptionPeekActive)
+        XCTAssertFalse(controller.panel.ignoresMouseEvents, "Pressing Option while click-through locked must IMMEDIATELY unlock mouse events")
+        XCTAssertFalse(controller.dragContainerView.isClickThroughEnabled)
+
+        controller.handleOptionModifierFlags([])
+        XCTAssertFalse(state.isOptionPeekActive)
+        XCTAssertTrue(controller.panel.ignoresMouseEvents, "Releasing Option must IMMEDIATELY restore click-through lock")
+        XCTAssertTrue(controller.dragContainerView.isClickThroughEnabled)
+
+        // Second consecutive hold & release cycle must NOT invert!
+        controller.handleOptionModifierFlags(.option)
+        XCTAssertFalse(controller.panel.ignoresMouseEvents, "Second Option hold must unlock again, never invert")
+        // Pressing Option + Command shortcut must NOT keep peek unlocked
+        controller.handleOptionModifierFlags([.option, .command])
+        XCTAssertTrue(controller.panel.ignoresMouseEvents, "Option+Command shortcut must restore click-through")
+        controller.handleOptionModifierFlags([])
+        XCTAssertTrue(controller.panel.ignoresMouseEvents)
+
         state.save.clickThroughLocked = false
         XCTAssertFalse(controller.panel.ignoresMouseEvents)
         state.setWidgetOpacityPercent(88)
         XCTAssertEqual(Double(controller.panel.alphaValue), 0.88, accuracy: 0.01)
+
+        // 2d. Verify ClickThroughHintTracker detects frequent clicks, hover re-entries & petting strokes probabilistically with cooldown!
+        let charRect = CGRect(x: 1000, y: 100, width: 160, height: 180)
+        let inside = NSPoint(x: 1080, y: 190)
+        let outsideSky = NSPoint(x: 1080, y: 310) // Empty headroom above head must NOT trigger
+
+        var tracker = ClickThroughHintTracker()
+        // Clicking empty sky above head never triggers
+        XCTAssertFalse(tracker.recordClick(at: outsideSky, characterRect: charRect, now: 10.0, roll: { 0.0 }))
+        XCTAssertFalse(tracker.recordClick(at: outsideSky, characterRect: charRect, now: 10.4, roll: { 0.0 }))
+        XCTAssertFalse(tracker.recordClick(at: outsideSky, characterRect: charRect, now: 10.8, roll: { 0.0 }))
+
+        // 3 clicks on Gemimi within 3.5s -> triggers when probability roll passes
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 20.0, roll: { 0.1 }))
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 20.5, roll: { 0.1 }))
+        XCTAssertTrue(tracker.recordClick(at: inside, characterRect: charRect, now: 21.0, roll: { 0.1 }), "3 clicks over Gemimi should trigger hint when roll < clickProbability")
+
+        // Immediate burst during 45s cooldown must NOT spam
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 25.0, roll: { 0.0 }))
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 25.3, roll: { 0.0 }))
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 25.6, roll: { 0.0 }), "Cooldown must suppress repeated hints")
+
+        // After cooldown: probabilistic miss applies backoff without locking out for 45s
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 70.0, roll: { 0.99 }))
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 70.3, roll: { 0.99 }))
+        XCTAssertFalse(tracker.recordClick(at: inside, characterRect: charRect, now: 70.6, roll: { 0.99 }), "Roll above probability must skip cleanly")
+
+        // Repeated hover entries onto Gemimi (>=3 in 6s) after miss backoff -> triggers hint
+        var hoverTracker = ClickThroughHintTracker()
+        XCTAssertFalse(hoverTracker.recordMouseMove(at: outsideSky, characterRect: charRect, now: 1.0, roll: { 0.1 }))
+        XCTAssertFalse(hoverTracker.recordMouseMove(at: inside, characterRect: charRect, now: 1.2, roll: { 0.1 }))
+        XCTAssertFalse(hoverTracker.recordMouseMove(at: outsideSky, characterRect: charRect, now: 1.4, roll: { 0.1 }))
+        XCTAssertFalse(hoverTracker.recordMouseMove(at: inside, characterRect: charRect, now: 1.6, roll: { 0.1 }))
+        XCTAssertFalse(hoverTracker.recordMouseMove(at: outsideSky, characterRect: charRect, now: 1.8, roll: { 0.1 }))
+        XCTAssertTrue(hoverTracker.recordMouseMove(at: inside, characterRect: charRect, now: 2.0, roll: { 0.1 }), "3 hover re-entries over Gemimi should trigger hint")
+
+        // Back-and-forth petting strokes inside silhouette -> triggers hint
+        var strokeTracker = ClickThroughHintTracker()
+        XCTAssertFalse(strokeTracker.recordMouseMove(at: NSPoint(x: 1030, y: 190), characterRect: charRect, now: 1.0, roll: { 0.1 }))
+        XCTAssertFalse(strokeTracker.recordMouseMove(at: NSPoint(x: 1070, y: 190), characterRect: charRect, now: 1.2, roll: { 0.1 }))
+        XCTAssertFalse(strokeTracker.recordMouseMove(at: NSPoint(x: 1030, y: 190), characterRect: charRect, now: 1.4, roll: { 0.1 }))
+        XCTAssertFalse(strokeTracker.recordMouseMove(at: NSPoint(x: 1070, y: 190), characterRect: charRect, now: 1.6, roll: { 0.1 }))
+        XCTAssertTrue(strokeTracker.recordMouseMove(at: NSPoint(x: 1030, y: 190), characterRect: charRect, now: 1.8, roll: { 0.1 }), "Back-and-forth petting strokes in click-through mode should trigger hint")
+
+        // Every hint line must mention Option + menu/click-through and stay concise for 2-line speech cloud
+        XCTAssertGreaterThanOrEqual(DialogueBank.clickThroughHintLines.count, 4)
+        for line in DialogueBank.clickThroughHintLines {
+            XCTAssertTrue(line.contains("Option"), "Hint must mention Option key: \(line)")
+            XCTAssertTrue(line.contains("菜单"), "Hint must mention menu bar option: \(line)")
+            XCTAssertLessThanOrEqual(line.count, 32, "Hint should fit cleanly within 2-line speech cloud: \(line)")
+        }
     }
 
     func testRichWorkGoalSubagentTelemetryAndMultiWorkspaceCarousel() throws {

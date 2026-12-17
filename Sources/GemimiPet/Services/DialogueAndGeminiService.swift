@@ -44,6 +44,19 @@ public enum DialogueBank {
         }
     }
 
+    /// Gentle reminders shown probabilistically when the user repeatedly hovers or clicks Gemimi while click-through is enabled.
+    public static let clickThroughHintLines: [String] = [
+        "想摸摸我吗？按住 Option 可临时互动，或去菜单关穿透哦~",
+        "现在开着穿透呢喵~ 按住 Option 临时触摸，或去菜单关闭✦",
+        "鼠标蹭过来啦~ 按住 Option 就能摸我，或在菜单关穿透喵",
+        "想和我互动的话，按住 Option 临时摸我，或去菜单关穿透~",
+        "点不到我啦喵~ 按住 Option 可临时互动，或去菜单关穿透✦"
+    ]
+
+    public static func randomClickThroughHint() -> String {
+        clickThroughHintLines.randomElement() ?? clickThroughHintLines[0]
+    }
+
     public static func randomLine(for mood: HakimiMood, now: Date = Date(), calendar: Calendar = .current) -> String {
         let circadian = GameState.evaluateCircadianAmbient(for: now, calendar: calendar)
         if circadian.isLateNight && (mood == .happy || mood == .idle) && Bool.random() {
