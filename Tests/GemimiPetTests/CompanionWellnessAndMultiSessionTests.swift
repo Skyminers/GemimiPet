@@ -25,12 +25,12 @@ final class CompanionWellnessAndMultiSessionTests: XCTestCase {
 
         state.setInputMode(.antigravityOnly)
 
-        // Start Session A (`KeyboardPet`) and Session B (`BackendService`) concurrently
+        // Start Session A (`GemimiPet`) and Session B (`BackendService`) concurrently
         bridge.processPayload(
             AntigravityHookPayload(
                 hookEventName: "PreInvocation",
                 conversationId: "conv-A",
-                workspacePaths: ["/Users/dev/KeyboardPet"]
+                workspacePaths: ["/Users/dev/GemimiPet"]
             )
         )
         bridge.processPayload(
@@ -50,7 +50,7 @@ final class CompanionWellnessAndMultiSessionTests: XCTestCase {
             AntigravityHookPayload(
                 hookEventName: "Stop",
                 conversationId: "conv-A",
-                workspacePaths: ["/Users/dev/KeyboardPet"],
+                workspacePaths: ["/Users/dev/GemimiPet"],
                 terminationReason: "NO_TOOL_CALL",
                 fullyIdle: true
             )

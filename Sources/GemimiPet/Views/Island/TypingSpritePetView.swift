@@ -344,7 +344,7 @@ public struct TypingSpritePetView: View {
                     state.persistSave()
                 }
                 Divider()
-                Button("退出哈基米") {
+                Button("退出 Gemimi") {
                     onQuitApp()
                 }
             }
@@ -407,7 +407,7 @@ public struct TypingSpritePetView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 10, weight: .bold))
-                        Text("松手投喂给哈基米")
+                        Text("松手投喂给 Gemimi")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                     }
                     .foregroundStyle(.white)

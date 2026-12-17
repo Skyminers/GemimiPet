@@ -173,11 +173,11 @@ public final class AntigravityBridgeService {
             let pluginJSON = """
             {
               "name": "gemimi-pet",
-              "displayName": "星芒哈基米 · GemimiPet Bridge",
+              "displayName": "Gemimi · Antigravity Bridge",
               "version": "\(currentPluginVersion)",
-              "description": "连接星芒哈基米桌面挂件与 Antigravity：实时同步 AI 思考、3D 全息查阅、改写代码与终端动作，并在后台任务完工或报错时通过清脆风铃与气泡提醒。",
+              "description": "连接 Gemimi 桌面伴侣与 Antigravity：实时同步 AI 思考、3D 全息查阅、改写代码与终端动作，并在后台任务完工或报错时通过星光与气泡提醒。",
               "logo": "assets/logo.svg",
-              "repository": "https://github.com/Skyminers/KeyboardPet",
+              "repository": "https://github.com/Skyminers/GemimiPet",
               "suggestedPrompts": [
                 "帮我运行全量单元测试并汇报结果",
                 "重构当前模块并保持所有测试通过",
@@ -258,9 +258,9 @@ public final class AntigravityBridgeService {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
             let readme = """
-            # 星芒哈基米 · GemimiPet Bridge
+            # Gemimi · Antigravity Bridge
 
-            Connects Antigravity agent lifecycle events (`SessionStart`, `PreInvocation`, `PostToolUse`, `Stop`) to the local **GemimiPet** macOS desktop companion via a zero-network local pipe (`~/Library/Application Support/GemimiPet/agy_events.jsonl`).
+            Connects Antigravity agent lifecycle events (`SessionStart`, `PreInvocation`, `PostToolUse`, `Stop`) to the local **Gemimi** (GemimiPet) macOS desktop companion via a zero-network local pipe (`~/Library/Application Support/GemimiPet/agy_events.jsonl`).
             """
             try readme.write(to: pluginRoot.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
             return true

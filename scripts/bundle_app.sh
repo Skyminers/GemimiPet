@@ -49,7 +49,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>星芒哈基米</string>
+    <string>Gemimi</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIconFile</key>
@@ -59,7 +59,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>星芒哈基米</string>
+    <string>Gemimi</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -73,9 +73,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSInputMonitoringUsageDescription</key>
-    <string>星芒哈基米仅在本地感知按键节奏以驱动左右手打字动画与键帽星光特效，绝不记录、存储或联网上传任何按键内容。</string>
+    <string>Gemimi 仅在本地感知按键节奏以驱动左右手打字动画与键帽星光特效，绝不记录、存储或联网上传任何按键内容。</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>星芒哈基米仅在本地感知按键节奏以驱动左右手打字动画与键帽星光特效，绝不记录、存储或联网上传任何按键内容。</string>
+    <string>Gemimi 仅在本地感知按键节奏以驱动左右手打字动画与键帽星光特效，绝不记录、存储或联网上传任何按键内容。</string>
 </dict>
 </plist>
 EOF

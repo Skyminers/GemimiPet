@@ -163,7 +163,7 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
     func testDropPayloadAnalyzerJSONPrettyPrintANSIStripAndMarkdownFileLinks() {
         // 1. Minified JSON -> sorted pretty JSON
         let messyJSON = #"{"z":true,"a":{"name":"Hakimi","stars":5}}"#
-        let jsonOffer = DropPayloadAnalyzer.analyzeText(messyJSON, workspacePath: "/Users/dev/KeyboardPet")
+        let jsonOffer = DropPayloadAnalyzer.analyzeText(messyJSON, workspacePath: "/Users/dev/GemimiPet")
         XCTAssertEqual(jsonOffer?.kind, .jsonPayload)
         XCTAssertTrue(jsonOffer?.purifiedClipboardText.contains("\n  \"a\"") == true)
         XCTAssertTrue(jsonOffer?.antigravityPromptText.contains("```json") == true)
@@ -177,10 +177,10 @@ final class BreakthroughFeaturesV13Tests: XCTestCase {
         XCTAssertTrue(errOffer?.antigravityPromptText.contains("排查以下报错") == true)
 
         // 3. File URLs -> clickable Markdown file:// links
-        let urls = [URL(fileURLWithPath: "/Users/dev/KeyboardPet/Sources/Main.swift")]
+        let urls = [URL(fileURLWithPath: "/Users/dev/GemimiPet/Sources/Main.swift")]
         let fileOffer = DropPayloadAnalyzer.analyzeFileURLs(urls)
         XCTAssertEqual(fileOffer?.kind, .fileLinks(count: 1))
-        XCTAssertEqual(fileOffer?.purifiedClipboardText, "[Main.swift](file:///Users/dev/KeyboardPet/Sources/Main.swift)")
+        XCTAssertEqual(fileOffer?.purifiedClipboardText, "[Main.swift](file:///Users/dev/GemimiPet/Sources/Main.swift)")
     }
 
     func testSynchronousPasteboardExtractionAndAppKitIslandDragDestinationEndToEnd() throws {

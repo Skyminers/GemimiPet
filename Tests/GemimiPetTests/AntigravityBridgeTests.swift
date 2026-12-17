@@ -29,15 +29,15 @@ final class AntigravityBridgeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: bridge.listeningFlagURL.path))
 
         // 1. PreInvocation -> pondering + `.deepAnalysis` holographic screen!
-        let preLine = #"{"hookEventName":"PreInvocation","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"]}"#
+        let preLine = #"{"hookEventName":"PreInvocation","conversationId":"c1","workspacePaths":["/Users/test/GemimiPet"]}"#
         try (preLine + "\n").write(to: bridge.eventsFileURL, atomically: false, encoding: .utf8)
         bridge.drainPendingEvents()
-        XCTAssertEqual(state.agyActivity, .thinking(workspace: "KeyboardPet"))
+        XCTAssertEqual(state.agyActivity, .thinking(workspace: "GemimiPet"))
         XCTAssertEqual(state.live2dBridge.currentAIMode, .pondering)
         XCTAssertEqual(state.live2dBridge.currentHoloMode, .deepAnalysis)
 
         // 1b. PostToolUse (`read_file`) -> `.researching("查阅 Main.swift")` + `.fileInspector` holographic screen!
-        let readLine = #"{"hookEventName":"PostToolUse","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"],"toolCall":{"name":"read_file","args":{"Path":"/Users/test/KeyboardPet/Sources/Main.swift"}}}\#n"#
+        let readLine = #"{"hookEventName":"PostToolUse","conversationId":"c1","workspacePaths":["/Users/test/GemimiPet"],"toolCall":{"name":"read_file","args":{"Path":"/Users/test/GemimiPet/Sources/Main.swift"}}}\#n"#
         if let handle = try? FileHandle(forWritingTo: bridge.eventsFileURL) {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(readLine.utf8))
@@ -48,7 +48,7 @@ final class AntigravityBridgeTests: XCTestCase {
         XCTAssertEqual(state.live2dBridge.currentHoloMode, .fileInspector)
 
         // 1c. PostToolUse (`edit_file`) -> codingSprint + folds holographic screen away (`.hidden`)
-        let editLine = #"{"hookEventName":"PostToolUse","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"],"toolCall":{"name":"edit_file","args":{"Path":"/Users/test/KeyboardPet/Sources/GameState.swift"}}}\#n"#
+        let editLine = #"{"hookEventName":"PostToolUse","conversationId":"c1","workspacePaths":["/Users/test/GemimiPet"],"toolCall":{"name":"edit_file","args":{"Path":"/Users/test/GemimiPet/Sources/GameState.swift"}}}\#n"#
         if let handle = try? FileHandle(forWritingTo: bridge.eventsFileURL) {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(editLine.utf8))
@@ -75,7 +75,7 @@ final class AntigravityBridgeTests: XCTestCase {
         XCTAssertEqual(state.currentMood, .cpuOverheat)
 
         // 3. Stop (NO_TOOL_CALL, fullyIdle: true) -> resets AI mode to `.none` & proud bubble
-        let stopLine = #"{"hookEventName":"Stop","conversationId":"c1","workspacePaths":["/Users/test/KeyboardPet"],"terminationReason":"NO_TOOL_CALL","fullyIdle":true}\#n"#
+        let stopLine = #"{"hookEventName":"Stop","conversationId":"c1","workspacePaths":["/Users/test/GemimiPet"],"terminationReason":"NO_TOOL_CALL","fullyIdle":true}\#n"#
         if let handle = try? FileHandle(forWritingTo: bridge.eventsFileURL) {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(stopLine.utf8))

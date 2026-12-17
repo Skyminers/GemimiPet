@@ -108,7 +108,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusBarAndPopover() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "星芒哈基米")
+            button.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Gemimi")
             button.imagePosition = .imageLeading
             button.title = ""
             button.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
@@ -206,7 +206,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             )
             menu.addItem(clickItem)
             menu.addItem(.separator())
-            menu.addItem(withTitle: "退出哈基米", action: #selector(quitAction), keyEquivalent: "q")
+            menu.addItem(withTitle: "退出 Gemimi", action: #selector(quitAction), keyEquivalent: "q")
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -272,7 +272,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "退出哈基米", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 Gemimi", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()

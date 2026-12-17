@@ -55,7 +55,7 @@ DMG_CREATED=0
 for attempt in 1 2 3 4; do
     rm -f "${DMG_PATH}"
     if hdiutil create \
-        -volname "星芒哈基米 ${VERSION}" \
+        -volname "Gemimi ${VERSION}" \
         -srcfolder "${STAGE_DIR}" \
         -ov \
         -format UDZO \
