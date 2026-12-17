@@ -351,7 +351,9 @@ public final class SakugaFXEngine: ObservableObject {
             let q = s * 0.20
             var sub = ctx
             sub.translateBy(x: origin.x, y: origin.y)
-            sub.rotate(by: .radians(sin(t * 3.0) * 0.14))
+            let phase: Double = Double(t) * 3.0
+            let wobble: Double = sin(phase) * 0.14
+            sub.rotate(by: .radians(wobble))
 
             var star = Path()
             star.move(to: CGPoint(x: 0, y: -s))
@@ -472,7 +474,8 @@ public final class SakugaFXEngine: ObservableObject {
             let lw = lineWidth * (1 - SakugaMath.easeIn(k))
             guard lw > 0.2 else { return }
             let ring = Path(ellipseIn: CGRect(x: origin.x - r, y: origin.y - r, width: r * 2, height: r * 2))
-            ctx.stroke(ring, with: .color(color.opacity(0.42 * (1 - k * 0.4))), style: StrokeStyle(lineWidth: lw))
+            let ringAlpha: Double = 0.42 * (1.0 - Double(k) * 0.4)
+            ctx.stroke(ring, with: .color(color.opacity(ringAlpha)), style: StrokeStyle(lineWidth: lw))
         }
     }
 
