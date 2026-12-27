@@ -27,9 +27,14 @@
   - **3D 立体灵动猫耳**：耳根藏于发丝后零缝隙；鼠标轻扫耳尖外沿即触发真猫式「3D 折耳下探 → 65ms 欻地弹回 → 轻巧 `duang~` 两下」单耳忽闪；支持倾听立耳与害羞/犯困时的可爱飞机耳。
   - **18 节等长骨骼链猫尾 & 昼夜拿铁杯**：猫尾柔顺摆动不形变，桌角星芒拉花拿铁杯飘起程序化热气，深夜自动切换舒缓洋甘菊茶氛围。
 
-- **Antigravity 开箱即连 · 3D 全息查阅屏 · 多会话守望**
+- **Antigravity 全模式深度适配 · 3D 全息屏 · 多会话并发星轨**
   - **零配置自动接入**：首次启动 **GemimiPet.app** 时，自动在 `~/.gemini/config/plugins/gemimi-pet` 部署并保持更新全局联动插件（[`integrations/antigravity/gemimi-pet`](integrations/antigravity/gemimi-pet)），支持 **`键盘` / `AI` / `双端`** 三档模式一键切换。
-  - **3D 等轴全息屏 & 非重复微动作**：AI 查阅文件与推理时，Gemimi 眼前展开与键盘同透视角的 3D 半透明全息屏幕（代码行与眼球扫视联动），编码时自然串联歪头沉思、变速连打、敲错改写与完工欢呼，同时追踪多工作区目标与子 Agent 动态。
+  - **全模式专属视觉与动作演艺**：自动识别 `/swarm`（蜂群）、`/boost`（极速）、`/plan`（规划）、`/goal`（守望）、`/browser`（浏览）以及 `update_steps` 步骤进度、`ask_question` 待确认与报错预警：
+    - **蜂群 `/swarm`**：键盘下方的状态条为每个成员点亮一颗 Gemini 风格星芒（渐变转动=运行中，灰色=等待，红色抖动=异常），3D 全息屏切换为暖金六边形蜂群节点网，Gemimi 化身指挥官左右巡视节点点头调度；
+    - **极速 `/boost`**：星芒发夹泛起青金双色超频流光，3D 全息屏切为旋转双星棱镜 + 高频双波纹，进入顺滑高频连打节奏；
+    - **规划 `/plan` & 守望 `/goal` & 待确认**：分别对应蓝图步骤进度条全息屏、守望星灯微光，以及等待用户拍板时的柔和立耳微笑提醒。Agent 提问或交出计划后，「待确认」会一直保留到你回复（最长 30 分钟）。
+  - **系统通知**：会话待确认或异常中断时发送 macOS 通知，点击通知或状态卡即可回到 Antigravity；Antigravity 已在前台时不打扰，右键菜单可关闭。
+  - **多会话并发星轨系统（防抽搐焦点仲裁）**：多个 Antigravity 会话并行时，顶部星轨切换条一眼看清各工作区模式与异常状态（支持点击即刻切换聚焦，15 秒静默轮播，悬停暂停）；同级会话更新采用防抢焦滞回机制绝不左右横跳，后台并发会话以独立外环星灵卫星环绕（报错会话变为珊瑚红脉冲预警并自动置顶提示），确保角色、全息屏与状态卡始终 100% 同步。
 
 - **5×14 逐键星光同源映射（Apple Silicon + Intel 通用）**
   - 基于 macOS `IOHIDManager` + 去重 `CGEventTap` 双通道融合，覆盖内置/外接机械键盘、蓝牙键盘、安全输入与通用控制（Universal Control）。
@@ -101,7 +106,7 @@ make run
 ```bash
 # 默认构建 Apple Silicon + Intel 双架构通用包（版本号读取 VERSION）
 make release
-# 或指定版本：UNIVERSAL=1 ./scripts/release.sh 1.5.2
+# 或指定版本：UNIVERSAL=1 ./scripts/release.sh 1.6.0
 ```
 
 产出目录 `dist/`：
@@ -109,8 +114,8 @@ make release
 ```text
 dist/
 ├── GemimiPet.app                                 # 双架构通用应用包 (arm64 + x86_64)
-├── GemimiPet-v1.5.2-macOS-universal.dmg          # 拖拽安装镜像
-├── GemimiPet-v1.5.2-macOS-universal.zip          # 归档压缩包
+├── GemimiPet-v1.6.0-macOS-universal.dmg          # 拖拽安装镜像
+├── GemimiPet-v1.6.0-macOS-universal.zip          # 归档压缩包
 └── SHA256SUMS.txt                                # SHA-256 完整性校验清单
 ```
 
@@ -119,7 +124,7 @@ dist/
 ```bash
 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="your-notarytool-keychain-profile" \
-UNIVERSAL=1 ./scripts/release.sh 1.5.2
+UNIVERSAL=1 ./scripts/release.sh 1.6.0
 ```
 
 ### GitHub Actions 自动化 CI & 发版

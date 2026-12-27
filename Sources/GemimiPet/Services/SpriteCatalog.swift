@@ -31,6 +31,8 @@ public enum Live2DLayerAsset: String, CaseIterable {
     case rigMasks = "hakimi_layer_rig_masks"
     case eyelidSkin = "hakimi_layer_eyelid_skin"
     case upperLash = "hakimi_layer_upper_lash"
+    case accSwarm = "hakimi_layer_acc_swarm"
+    case accBoost = "hakimi_layer_acc_boost"
 }
 
 /// Continuous Live2D facial-rig target parameters enabling smooth micro-expression morphing (brows, lids, pupils, smirk, ears).
@@ -284,6 +286,35 @@ public enum FacialExpression: String, CaseIterable, Equatable, Identifiable {
                 pupilScale: 0.96,
                 earAngleBiasL: 0.15, earAngleBiasR: 0.15
             )
+        }
+    }
+
+    /// How long the change into this face takes: startled is a snap, sleepy is a slow droop.
+    public var switchDuration: Float {
+        switch self {
+        case .softSurprised: return 0.17
+        case .pout: return 0.24
+        case .happySmile, .playfulWink: return 0.32
+        case .cozyPeace, .sleepyYawn, .drowsyFight: return 0.55
+        default: return 0.28
+        }
+    }
+
+    /// Head movement during the change (negative = up).
+    public var switchNod: Float {
+        switch self {
+        case .softSurprised: return -0.0030
+        case .happySmile, .playfulWink: return -0.0020
+        case .cozyPeace, .sleepyYawn, .drowsyFight: return 0.0016
+        default: return 0.0005
+        }
+    }
+
+    /// How far the mouth springs past its final size.
+    public var switchMouthOvershoot: Float {
+        switch self {
+        case .happySmile, .playfulWink, .softSurprised: return 0.14
+        default: return 0.02
         }
     }
 

@@ -22,7 +22,7 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
             XCTAssertNotNil(SpriteCatalog.image(for: sprite), "Sprite \(sprite.rawValue) must load from Resources")
         }
 
-        XCTAssertEqual(Live2DLayerAsset.allCases.count, 9)
+        XCTAssertEqual(Live2DLayerAsset.allCases.count, 11)
         for layer in Live2DLayerAsset.allCases {
             XCTAssertNotNil(SpriteCatalog.image(for: layer), "Live2D facial/ear layer \(layer.rawValue) must load from Resources")
         }

@@ -11,6 +11,8 @@ public enum AICatMicroAct: String, CaseIterable {
     case catStretchAndEarWiggle  // 猫猫本能闭眼享受眯半秒 + 左右猫耳交替抖三下
     case suddenAlertPerk         // 突然警觉立正竖耳盯屏排查 + 快捷键敲击
     case groovySpaceRhythm       // 随节拍左右轻晃脑袋 + 重音空格切分点拍
+    case swarmOrchestrate        // 蜂群指挥官：依次巡视环绕星灵节点 -> 双耳微动点头调度 -> 轻点派发星尘
+    case boostHyperFlow          // 极速超频态：星眸发亮连贯疾打 -> 利落回车确认（抗抽搐顺滑加速）
 }
 
 private enum AICatBeat {
@@ -51,6 +53,7 @@ public final class GardenerBrain {
     private var sleepZzzToggle: Bool = false
     private var carouselAccumulator: Double = 0
     private var autoSaveAccumulator: Double = 0
+    private var pendingDrinkSip: Float = 0
     private var lastSyncedNightAmbient: Float = -1
     private var lastSyncedChamomileBlend: Float = -1
 
@@ -146,7 +149,7 @@ public final class GardenerBrain {
             state.live2dBridge.flashExpression(.gentleSmile, duration: 2.2)
             state.live2dBridge.triggerEarFlutter(Bool.random() ? .left : .right)
         } else if state.typingCombo == 28 || (state.typingCombo >= 60 && state.typingCombo % 50 == 10) {
-            state.live2dBridge.flashExpression(.starryAwe, duration: 2.2)
+            state.live2dBridge.flashExpression(.happySmile, duration: 2.2)
             state.live2dBridge.triggerEarFlutter(.both)
         } else if state.typingCombo == 45 {
             // Warm encouraging smile / tasty delight on a deep typing streak!
@@ -270,8 +273,9 @@ public final class GardenerBrain {
         guard !aiBeatQueue.isEmpty else { return }
 
         let beat = aiBeatQueue.removeFirst()
-        let nextDelay = executeBeat(beat, now: now)
-        scheduleNextAICadenceTick(after: nextDelay)
+        let rawDelay = executeBeat(beat, now: now)
+        let tempoMultiplier: Double = (state.activeWorkMode == .boost) ? 0.84 : (state.activeWorkMode == .goal ? 1.15 : 1.0)
+        scheduleNextAICadenceTick(after: max(0.055, rawDelay * tempoMultiplier))
     }
 
     private func executeBeat(_ beat: AICatBeat, now: Date) -> Double {
@@ -341,41 +345,110 @@ public final class GardenerBrain {
     }
 
     public func enqueueNextMicroAct(for phase: AntigravityActivityPhase) {
+        let mode = state?.activeWorkMode ?? .normal
         let weights: [(AICatMicroAct, Double)]
         switch phase {
+        case .awaitingUser:
+            // Politely pause typing, look warmly toward user with perked listening ears!
+            aiBeatQueue.append(.expression(.gentleSmile, duration: 2.6, delayAfter: 0.05))
+            aiBeatQueue.append(.pose(look: SIMD2<Float>(0.0, -0.06), headTilt: 0.022, tailSpeed: 0.72, releaseHands: true, delayAfter: 2.2))
+            aiBeatQueue.append(.earFlutter(side: .left, delayAfter: 1.6))
+            return
         case .editingCode:
-            weights = [
-                (.wordClusterFlow, 3.0),
-                (.inspirationFlurry, 2.6),
-                (.hesitantPeckAndFix, 2.0),
-                (.groovySpaceRhythm, 1.8),
-                (.screenScanAndDoubleNod, 1.3),
-                (.curiousTiltPonder, 0.9),
-                (.catStretchAndEarWiggle, 0.8),
-                (.suddenAlertPerk, 0.8)
-            ]
+            if mode == .boost {
+                weights = [
+                    (.boostHyperFlow, 3.6),
+                    (.inspirationFlurry, 2.8),
+                    (.wordClusterFlow, 2.2),
+                    (.groovySpaceRhythm, 1.5),
+                    (.screenScanAndDoubleNod, 1.0)
+                ]
+            } else if mode == .swarm {
+                weights = [
+                    (.swarmOrchestrate, 3.0),
+                    (.wordClusterFlow, 2.4),
+                    (.screenScanAndDoubleNod, 1.8),
+                    (.inspirationFlurry, 1.6),
+                    (.curiousTiltPonder, 1.1)
+                ]
+            } else {
+                weights = [
+                    (.wordClusterFlow, 3.0),
+                    (.inspirationFlurry, 2.6),
+                    (.hesitantPeckAndFix, 2.0),
+                    (.groovySpaceRhythm, 1.8),
+                    (.screenScanAndDoubleNod, 1.3),
+                    (.curiousTiltPonder, 0.9),
+                    (.catStretchAndEarWiggle, 0.8),
+                    (.suddenAlertPerk, 0.8)
+                ]
+            }
         case .thinking:
-            weights = [
-                (.curiousTiltPonder, 2.8),
-                (.wordClusterFlow, 2.2),
-                (.hesitantPeckAndFix, 2.1),
-                (.screenScanAndDoubleNod, 1.6),
-                (.catStretchAndEarWiggle, 1.3),
-                (.groovySpaceRhythm, 1.2),
-                (.inspirationFlurry, 1.1),
-                (.suddenAlertPerk, 1.0)
-            ]
+            if mode == .swarm {
+                weights = [
+                    (.swarmOrchestrate, 3.4),
+                    (.screenScanAndDoubleNod, 2.4),
+                    (.curiousTiltPonder, 2.2),
+                    (.suddenAlertPerk, 1.4),
+                    (.wordClusterFlow, 1.2)
+                ]
+            } else if mode == .boost {
+                weights = [
+                    (.boostHyperFlow, 3.0),
+                    (.inspirationFlurry, 2.4),
+                    (.suddenAlertPerk, 2.0),
+                    (.screenScanAndDoubleNod, 1.8),
+                    (.curiousTiltPonder, 1.5)
+                ]
+            } else if mode == .plan {
+                weights = [
+                    (.curiousTiltPonder, 3.4),
+                    (.screenScanAndDoubleNod, 3.0),
+                    (.hesitantPeckAndFix, 1.6),
+                    (.catStretchAndEarWiggle, 1.2),
+                    (.wordClusterFlow, 1.0)
+                ]
+            } else {
+                weights = [
+                    (.curiousTiltPonder, 2.8),
+                    (.wordClusterFlow, 2.2),
+                    (.hesitantPeckAndFix, 2.1),
+                    (.screenScanAndDoubleNod, 1.6),
+                    (.catStretchAndEarWiggle, 1.3),
+                    (.groovySpaceRhythm, 1.2),
+                    (.inspirationFlurry, 1.1),
+                    (.suddenAlertPerk, 1.0)
+                ]
+            }
         case .runningCommand, .researching, .backgroundTask:
-            weights = [
-                (.screenScanAndDoubleNod, 3.0),
-                (.suddenAlertPerk, 2.4),
-                (.curiousTiltPonder, 2.0),
-                (.wordClusterFlow, 1.5),
-                (.catStretchAndEarWiggle, 1.5),
-                (.groovySpaceRhythm, 1.1),
-                (.hesitantPeckAndFix, 0.9),
-                (.inspirationFlurry, 0.7)
-            ]
+            if mode == .swarm {
+                weights = [
+                    (.swarmOrchestrate, 3.8),
+                    (.screenScanAndDoubleNod, 2.6),
+                    (.suddenAlertPerk, 2.0),
+                    (.curiousTiltPonder, 1.6),
+                    (.catStretchAndEarWiggle, 1.1)
+                ]
+            } else if mode == .boost {
+                weights = [
+                    (.boostHyperFlow, 2.8),
+                    (.suddenAlertPerk, 2.6),
+                    (.screenScanAndDoubleNod, 2.4),
+                    (.inspirationFlurry, 1.8),
+                    (.curiousTiltPonder, 1.1)
+                ]
+            } else {
+                weights = [
+                    (.screenScanAndDoubleNod, 3.0),
+                    (.suddenAlertPerk, 2.4),
+                    (.curiousTiltPonder, 2.0),
+                    (.wordClusterFlow, 1.5),
+                    (.catStretchAndEarWiggle, 1.5),
+                    (.groovySpaceRhythm, 1.1),
+                    (.hesitantPeckAndFix, 0.9),
+                    (.inspirationFlurry, 0.7)
+                ]
+            }
         case .idle:
             return
         }
@@ -425,7 +498,7 @@ public final class GardenerBrain {
 
         case .inspirationFlurry:
             // Smooth flowing phrase (~5.5 keys/sec, never twitchy!) with sparkling starry-eyed inspiration!
-            beats.append(.expression(.starryAwe, duration: 2.3, delayAfter: 0.02))
+            beats.append(.expression(.gentleSmile, duration: 2.3, delayAfter: 0.02))
             beats.append(.earFlutter(side: .both, delayAfter: 0.24))
             beats.append(.pose(look: SIMD2<Float>(0.08, 0.50), headTilt: Float.random(in: -0.016...0.016), tailSpeed: 1.18, releaseHands: false, delayAfter: 0.18))
             beats.append(.mumble(candidates: ["思路顺起来啦，慢慢写好它~", "这段结构看着真舒服喵~"], delayAfter: 0.04))
@@ -472,7 +545,7 @@ public final class GardenerBrain {
 
         case .screenScanAndDoubleNod:
             // Focused reading across two lines on the 3D holographic screen -> gentle warm double-nod approval!
-            beats.append(.expression(.curiousFocus, duration: 3.7, delayAfter: 0.02))
+            beats.append(.expression(.curiousFocus, duration: 1.6, delayAfter: 0.02))
             beats.append(.pose(look: SIMD2<Float>(-0.36, 0.28), headTilt: -0.022, tailSpeed: 0.80, releaseHands: true, delayAfter: 0.85))
             beats.append(.pose(look: SIMD2<Float>(0.68, 0.28), headTilt: 0.020, tailSpeed: 0.80, releaseHands: true, delayAfter: 1.05))
             beats.append(.pose(look: SIMD2<Float>(-0.34, 0.38), headTilt: -0.018, tailSpeed: 0.84, releaseHands: true, delayAfter: 0.85))
@@ -500,7 +573,7 @@ public final class GardenerBrain {
             beats.append(.expression(.softSurprised, duration: 0.95, delayAfter: 0.02))
             beats.append(.pose(look: SIMD2<Float>(0.16, 0.18), headTilt: 0.0, tailSpeed: 0.95, releaseHands: true, delayAfter: 0.25))
             beats.append(.earFlutter(side: .both, delayAfter: 0.85))
-            beats.append(.expression(.starryAwe, duration: 1.35, delayAfter: 0.20))
+            beats.append(.expression(.happySmile, duration: 1.35, delayAfter: 0.20))
             beats.append(.nod(intensity: 0.48, delayAfter: 0.35))
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: .left, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.26))
@@ -519,6 +592,34 @@ public final class GardenerBrain {
             beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.88, delayAfter: 0.24))
             beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.12, delayAfter: 0.36))
             beats.append(.pose(look: SIMD2<Float>(0.12, 0.24), headTilt: 0.0, tailSpeed: 0.88, releaseHands: true, delayAfter: 1.25))
+
+        case .swarmOrchestrate:
+            // Swarm Commander: surveys orbiting worker wisps left -> right -> approving conductor nod -> crisp dispatch key!
+            beats.append(.expression(.curiousFocus, duration: 1.4, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(-0.46, 0.14), headTilt: -0.036, tailSpeed: 1.08, releaseHands: true, delayAfter: 0.85))
+            beats.append(.earFlutter(side: .left, delayAfter: 0.28))
+            beats.append(.pose(look: SIMD2<Float>(0.54, 0.10), headTilt: 0.036, tailSpeed: 1.08, releaseHands: true, delayAfter: 0.85))
+            beats.append(.earFlutter(side: .right, delayAfter: 0.25))
+            beats.append(.expression(.gentleSmile, duration: 1.6, delayAfter: 0.04))
+            beats.append(.nod(intensity: 0.58, delayAfter: 0.38))
+            beats.append(.mumble(candidates: ["蜂群各节点都在稳稳推进中喵✦", "星灵分队配合得好默契~"], delayAfter: 0.04))
+            beats.append(.keyTap(forcedHand: .right, kind: .normal, spotOverride: nil, intensity: 0.90, delayAfter: 0.22))
+            beats.append(.keyTap(forcedHand: nil, kind: .spacebar, spotOverride: nil, intensity: 1.05, delayAfter: 0.36))
+            beats.append(.pose(look: SIMD2<Float>(0.14, 0.24), headTilt: 0.0, tailSpeed: 0.95, releaseHands: true, delayAfter: 1.05))
+
+        case .boostHyperFlow:
+            // Boost Overdrive: crisp, confident, smooth high-velocity coding phrase with starry focus & bright finish!
+            beats.append(.expression(.gentleSmile, duration: 2.6, delayAfter: 0.02))
+            beats.append(.pose(look: SIMD2<Float>(0.10, 0.48), headTilt: -0.015, tailSpeed: 1.28, releaseHands: false, delayAfter: 0.16))
+            beats.append(.mumble(candidates: ["极速超频运转中，思路超清晰喵⚡", "全速深度推演中✦"], delayAfter: 0.04))
+            let count = Int.random(in: 6...8)
+            for _ in 0..<count {
+                beats.append(.keyTap(forcedHand: nil, kind: .normal, spotOverride: nil, intensity: 0.96, delayAfter: Double.random(in: 0.145...0.195)))
+            }
+            beats.append(.keyTap(forcedHand: .left, kind: .enterKey, spotOverride: nil, intensity: 1.18, delayAfter: 0.20))
+            beats.append(.earFlutter(side: .both, delayAfter: 0.22))
+            beats.append(.nod(intensity: 0.56, delayAfter: 0.28))
+            beats.append(.pose(look: SIMD2<Float>(0.14, 0.26), headTilt: 0.0, tailSpeed: 1.02, releaseHands: true, delayAfter: 0.90))
         }
 
         return beats
@@ -570,15 +671,25 @@ public final class GardenerBrain {
         state.recordKeyGlow(spot: spot, kind: kind, at: now)
 
         let particleBurst = (kind == .enterKey) ? 3 : 1
+        let isModeBoost = (state.activeWorkMode == .boost)
+        let isModeSwarm = (state.activeWorkMode == .swarm)
         for i in 0..<particleBurst where state.starlightParticles.count <= 28 {
+            let colorIdx: Int
+            if isModeSwarm {
+                colorIdx = (i % 2 == 0) ? 2 : 3 // Warm Honey Gold & Aurora Cyan
+            } else if isModeBoost {
+                colorIdx = (i == 1) ? 2 : 3     // Electric Cyan & Bright Gold Overdrive
+            } else {
+                colorIdx = 3                    // Classic Antigravity Aurora Cyan
+            }
             state.starlightParticles.append(
                 StarlightArcParticle(
                     startX: spot.x,
                     startY: spot.y - 0.006,
                     driftX: particleBurst > 1 ? CGFloat(i - 1) * 0.022 : CGFloat.random(in: -0.006...0.006),
-                    riseY: 0.105 + CGFloat(i) * 0.022,
-                    scale: (kind == .enterKey ? 1.20 : CGFloat(intensity) * 0.96),
-                    colorIndex: 3, // Antigravity Aurora Cyan stardust!
+                    riseY: 0.105 + CGFloat(i) * 0.022 + (isModeBoost ? 0.024 : 0.0),
+                    scale: (kind == .enterKey ? 1.20 : CGFloat(intensity) * 0.96) * (isModeBoost ? 1.08 : 1.0),
+                    colorIndex: colorIdx,
                     createdAt: now
                 )
             )
@@ -600,10 +711,56 @@ public final class GardenerBrain {
         syncAIChoreographyLoop()
     }
 
+    public func emitModeActivationBurst(colorIndexA: Int = 2, colorIndexB: Int = 3, now: Date = Date()) {
+        guard let state else { return }
+        if state.starlightParticles.count > 22 {
+            state.starlightParticles.removeFirst(state.starlightParticles.count - 22)
+        }
+        let origin = KeyZoneImpact.spacebarCenter
+        for i in 0..<6 {
+            let phase = CGFloat(i) / 5.0
+            let spread = (phase - 0.5) * 0.16
+            state.starlightParticles.append(
+                StarlightArcParticle(
+                    startX: origin.x + spread * 0.6,
+                    startY: origin.y - 0.015,
+                    driftX: spread * 0.8,
+                    riseY: 0.15 + CGFloat(i % 3) * 0.045,
+                    scale: 1.12,
+                    colorIndex: (i % 2 == 0) ? colorIndexA : colorIndexB,
+                    createdAt: now
+                )
+            )
+        }
+    }
+
+    public func triggerSwarmFormationLaunch(
+        sessionID: String,
+        workspace: String?,
+        workerCount: Int,
+        newlyEnteredSwarm: Bool,
+        now: Date = Date()
+    ) {
+        guard let state, state.save.inputMode.allowsAntigravity else { return }
+        state.isCozyDozing = false
+        state.live2dBridge.playSignatureMotion(.swarmFormationCommand)
+        state.live2dBridge.flashEarPosture(.listeningForward, duration: 3.6, flickAfter: false)
+        emitModeActivationBurst(colorIndexA: 2, colorIndexB: 3, now: now)
+
+        let tag = workspace.map { "[\($0)] " } ?? ""
+        if newlyEnteredSwarm {
+            state.say("✦ \(tag)蜂群编队已集结（\(workerCount) 节点），全员并行推进中喵~", mood: .happy, expression: .gentleSmile, duration: 3.8)
+        } else {
+            state.say("✦ \(tag)蜂群扩容至 \(workerCount) 个协同节点喵~", mood: .happy, expression: .gentleSmile, duration: 3.0)
+        }
+        syncAIChoreographyLoop(initialDelay: 1.25)
+    }
+
     public func triggerBackgroundTaskLaunch(
         sessionID: String,
         workspace: String?,
         label: String,
+        workMode: AntigravityWorkMode? = nil,
         workGoal: String? = nil,
         ttl: TimeInterval = 300,
         now: Date = Date()
@@ -614,6 +771,7 @@ public final class GardenerBrain {
             id: sessionID,
             workspace: workspace,
             phase: .backgroundTask(label: shortLabel),
+            workMode: workMode,
             workGoal: workGoal,
             ttl: ttl,
             now: now
@@ -671,7 +829,6 @@ public final class GardenerBrain {
 
         let now = Date()
         state.live2dBridge.playSignatureMotion(.holoVictoryCheer)
-        state.live2dBridge.flashExpression(.starryAwe, duration: 3.6)
 
         let spot = KeyZoneImpact.spacebarCenter
         for i in 0..<3 where state.starlightParticles.count <= 28 {
@@ -770,11 +927,19 @@ public final class GardenerBrain {
 
         if isCompanionActive {
             state.idleGapSeconds = 0
+            if state.isCozyDozing {
+                state.isCozyDozing = false
+            }
             // Slowly sip down the warm desk drink over ~45 minutes of active companionship (bottoming gently at 0.25)
-            let nextLevel = max(Float(0.25), state.drinkFillLevel - Float(dt / 2700.0))
-            if abs(nextLevel - state.drinkFillLevel) > 0.002 {
-                state.drinkFillLevel = nextLevel
-                state.live2dBridge.setDrinkFillLevel(nextLevel)
+            // A single 0.25s tick is far below the publish threshold, so sips accumulate until they're visible.
+            pendingDrinkSip += Float(dt / 2700.0)
+            if pendingDrinkSip > 0.002 {
+                let nextLevel = max(Float(0.25), state.drinkFillLevel - pendingDrinkSip)
+                pendingDrinkSip = 0
+                if nextLevel != state.drinkFillLevel {
+                    state.drinkFillLevel = nextLevel
+                    state.live2dBridge.setDrinkFillLevel(nextLevel)
+                }
             }
         } else {
             state.idleGapSeconds += dt

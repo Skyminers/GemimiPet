@@ -636,8 +636,19 @@ public final class DesktopIslandController {
         UserDefaults.standard.set(origin.y, forKey: savedOriginYKey)
     }
 
+    /// Index of the screen showing most of `rect` (so dragging between displays hands over at the halfway point).
+    static func bestScreenIndex(for rect: NSRect, screenFrames: [NSRect]) -> Int? {
+        let areas = screenFrames.map { frame -> CGFloat in
+            let overlap = frame.intersection(rect)
+            return overlap.isNull ? 0 : overlap.width * overlap.height
+        }
+        guard let best = areas.max(), best > 0 else { return nil }
+        return areas.firstIndex(of: best)
+    }
+
     private static func clampedFrame(_ rect: NSRect) -> NSRect {
-        let targetScreen = NSScreen.screens.first(where: { $0.frame.intersects(rect) }) ?? NSScreen.main
+        let screens = NSScreen.screens
+        let targetScreen = bestScreenIndex(for: rect, screenFrames: screens.map(\.frame)).map { screens[$0] } ?? NSScreen.main
         guard let visible = targetScreen?.visibleFrame else { return rect }
         var out = rect
         out.origin.x = min(max(out.origin.x, visible.minX + 4), visible.maxX - out.width - 4)

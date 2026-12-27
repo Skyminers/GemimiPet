@@ -1,0 +1,80 @@
+import AppKit
+import UserNotifications
+
+/// A moment where an Antigravity session can't move on without the user.
+public enum AttentionEvent: Equatable {
+    case awaitingUser(prompt: String?)
+    case failed
+}
+
+/// Posts a macOS notification when a session needs the user; clicking it brings Antigravity to the front.
+/// Permission is requested on the first event that needs it, never at launch.
+@MainActor
+public final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
+    private let state: GameState
+    /// `UNUserNotificationCenter` traps outside a real app bundle (`swift test` / `swift run`).
+    private let center: UNUserNotificationCenter?
+
+    public init(state: GameState) {
+        self.state = state
+        self.center = Bundle.main.bundlePath.hasSuffix(".app") ? UNUserNotificationCenter.current() : nil
+        super.init()
+        center?.delegate = self
+    }
+
+    /// Stays quiet when switched off or when the user is already looking at Antigravity.
+    nonisolated static func shouldNotify(enabled: Bool, frontmostBundleID: String?) -> Bool {
+        enabled && !(frontmostBundleID ?? "").lowercased().contains("antigravity")
+    }
+
+    nonisolated static func message(for event: AttentionEvent, workspace: String?) -> (title: String, body: String) {
+        let place = workspace ?? "Antigravity"
+        switch event {
+        case let .awaitingUser(prompt): return ("\(place) 等你确认", prompt ?? "点击回到 Antigravity")
+        case .failed: return ("\(place) 异常中断", "点击回到 Antigravity 查看")
+        }
+    }
+
+    public func post(_ event: AttentionEvent, sessionID: String, workspace: String?) {
+        guard let center, Self.shouldNotify(
+            enabled: state.save.attentionNotificationsEnabled,
+            frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        ) else { return }
+        let text = Self.message(for: event, workspace: workspace)
+        let content = UNMutableNotificationContent()
+        content.title = text.title
+        content.body = text.body
+        content.sound = .default
+        content.userInfo = ["sessionID": sessionID]
+        // One slot per session: a newer event replaces the older banner.
+        let request = UNNotificationRequest(identifier: sessionID, content: content, trigger: nil)
+        Task {
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            try? await center.add(request)
+        }
+    }
+
+    public func clear(sessionID: String) {
+        center?.removeDeliveredNotifications(withIdentifiers: [sessionID])
+    }
+
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let sessionID = response.notification.request.content.userInfo["sessionID"] as? String
+        await MainActor.run {
+            if let sessionID {
+                state.selectSessionInCarousel(id: sessionID)
+            }
+            DropPayloadAnalyzer.activateAntigravityApp()
+        }
+    }
+}

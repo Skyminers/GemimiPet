@@ -691,6 +691,12 @@ public enum SakugaAgentVisualState: Equatable {
     case tool
     case editing
     case background
+    case swarm
+    case boost
+    case plan
+    case goal
+    case awaitingUser
+    case error
     case done
 }
 
@@ -699,6 +705,8 @@ public struct SakugaAgentStatusPill: View {
     public let engine: SakugaFXEngine
     public let visualState: SakugaAgentVisualState
     public let sessionCount: Int
+    public let isRadarToggleable: Bool
+    public let isRadarOpen: Bool
 
     @State private var pillFrame: CGRect = .zero
     @State private var lastState: SakugaAgentVisualState = .idle
@@ -709,13 +717,22 @@ public struct SakugaAgentStatusPill: View {
     @State private var spring = SakugaSpring(1, k: 440, d: 18)
     @State private var tickerID: UUID?
 
-    public init(engine: SakugaFXEngine, visualState: SakugaAgentVisualState, sessionCount: Int) {
+    public init(
+        engine: SakugaFXEngine,
+        visualState: SakugaAgentVisualState,
+        sessionCount: Int,
+        isRadarToggleable: Bool = false,
+        isRadarOpen: Bool = false
+    ) {
         self.engine = engine
         self.visualState = visualState
         self.sessionCount = sessionCount
+        self.isRadarToggleable = isRadarToggleable
+        self.isRadarOpen = isRadarOpen
     }
 
     private var shortTitle: String {
+        if isRadarOpen { return "雷达" }
         let countSuffix = sessionCount > 1 ? " ×\(sessionCount)" : ""
         switch visualState {
         case .idle: return "待命"
@@ -723,6 +740,12 @@ public struct SakugaAgentStatusPill: View {
         case .tool: return "执行\(countSuffix)"
         case .editing: return "编写\(countSuffix)"
         case .background: return "巡航\(countSuffix)"
+        case .swarm: return "蜂群\(countSuffix)"
+        case .boost: return "极速\(countSuffix)"
+        case .plan: return "规划\(countSuffix)"
+        case .goal: return "守望\(countSuffix)"
+        case .awaitingUser: return "待确认\(countSuffix)"
+        case .error: return "异常\(countSuffix)"
         case .done: return "完工"
         }
     }
@@ -734,14 +757,16 @@ public struct SakugaAgentStatusPill: View {
     private var tintColor: Color {
         switch visualState {
         case .idle: return SakugaPalette.textSecondary(for: colorScheme)
-        case .thinking, .background: return SakugaPalette.sky
-        case .tool, .editing: return SakugaPalette.accent(for: colorScheme)
-        case .done: return SakugaPalette.rose
+        case .thinking, .background, .boost: return SakugaPalette.sky
+        case .tool, .editing, .plan: return SakugaPalette.accent(for: colorScheme)
+        case .swarm, .goal: return Color(red: 0.86, green: 0.56, blue: 0.14)
+        case .awaitingUser, .done: return SakugaPalette.rose
+        case .error: return SakugaPalette.danger
         }
     }
 
     public var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4.5) {
             ZStack {
                 if isActive && visualState != .done {
                     Circle()
@@ -767,15 +792,21 @@ public struct SakugaAgentStatusPill: View {
                 .foregroundStyle(isActive ? tintColor : SakugaPalette.textSecondary(for: colorScheme))
                 .contentTransition(.numericText())
                 .lineLimit(1)
+
+            if isRadarToggleable && isActive {
+                Image(systemName: isRadarOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(tintColor.opacity(0.85))
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(
             Capsule()
-                .fill(isActive ? tintColor.opacity(0.11) : SakugaPalette.trackBg(for: colorScheme))
+                .fill(isActive ? tintColor.opacity(isRadarOpen ? 0.20 : 0.11) : SakugaPalette.trackBg(for: colorScheme))
                 .overlay(
                     Capsule()
-                        .strokeBorder(isActive ? tintColor.opacity(0.22) : Color.clear, lineWidth: 0.65)
+                        .strokeBorder(isActive ? tintColor.opacity(isRadarOpen ? 0.42 : 0.22) : Color.clear, lineWidth: 0.65)
                 )
         )
         .scaleEffect(x: scaleX, y: scaleY)
@@ -818,11 +849,19 @@ public struct SakugaAgentStatusPill: View {
         switch state {
         case .idle:
             break
-        case .thinking, .background:
+        case .thinking, .background, .plan, .goal:
             engine.spawnStardustBurst(at: c, count: 4, speed: 34, dir: -.pi / 2, arc: 1.6, radius: 2.5, life: 0.42, color: SakugaPalette.sky, accentColor: SakugaPalette.lavender)
         case .tool, .editing:
             engine.spawnAccentTicks(at: CGPoint(x: pillFrame.maxX + 2, y: c.y), count: 3, radius: 4, length: 6.5, dir: -0.25, life: 0.30, color: SakugaPalette.violet)
             engine.spawnStarlightGlint(at: CGPoint(x: pillFrame.maxX, y: pillFrame.minY), radius: 5.8, life: 0.38, color: SakugaPalette.violet)
+        case .swarm, .boost:
+            let col = (state == .swarm) ? Color(red: 0.92, green: 0.66, blue: 0.18) : SakugaPalette.sky
+            engine.spawnHaloRipple(at: c, startRadius: 6, endRadius: 20, lineWidth: 1.6, life: 0.34, color: col, layer: .back)
+            engine.spawnStardustBurst(at: c, count: 5, speed: 40, radius: 2.6, life: 0.42, color: col, accentColor: SakugaPalette.violet)
+        case .awaitingUser:
+            engine.spawnHaloRipple(at: c, startRadius: 6, endRadius: 19, lineWidth: 1.5, life: 0.36, color: SakugaPalette.rose, layer: .back)
+        case .error:
+            engine.spawnHaloRipple(at: c, startRadius: 6, endRadius: 20, lineWidth: 1.7, life: 0.34, color: SakugaPalette.danger, layer: .back)
         case .done:
             engine.spawnStarlightGlint(at: CGPoint(x: pillFrame.maxX + 1, y: pillFrame.minY - 1), radius: 7.8, life: 0.48, color: SakugaPalette.rose)
             engine.spawnStardustBurst(at: c, count: 5, speed: 42, radius: 2.6, life: 0.44, color: SakugaPalette.rose, accentColor: SakugaPalette.lavender)

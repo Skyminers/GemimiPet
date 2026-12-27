@@ -1,7 +1,7 @@
 {
   "name": "gemimi-pet",
   "displayName": "Gemimi · Antigravity Bridge",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "连接 Gemimi 桌面伴侣与 Antigravity：实时同步 AI 思考、3D 全息查阅、改写代码与终端动作，并在后台任务完工或报错时通过星光与气泡提醒。",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/Skyminers/GemimiPet",

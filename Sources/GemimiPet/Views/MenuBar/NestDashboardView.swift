@@ -15,6 +15,7 @@ public struct NestDashboardView: View {
     @State private var appeared: Bool = false
     @State private var keystrokePulse: Bool = false
     @State private var pulseCardFrame: CGRect = .zero
+    @State private var showSwarmRadar: Bool = false
 
     public static let panelWidth: CGFloat = PanelGrid.panelWidth
     public static let panelHeight: CGFloat = PanelGrid.panelHeight
@@ -35,7 +36,8 @@ public struct NestDashboardView: View {
         onQuitApp: @escaping () -> Void,
         fxEngine: SakugaFXEngine? = nil,
         forceShowLaunchAtLoginForPreview: Bool = false,
-        disableEntranceAnimationForPreview: Bool = false
+        disableEntranceAnimationForPreview: Bool = false,
+        initialShowSwarmRadar: Bool = false
     ) {
         self.state = state
         self.typingMonitor = typingMonitor
@@ -45,6 +47,7 @@ public struct NestDashboardView: View {
         self.disableEntranceAnimationForPreview = disableEntranceAnimationForPreview
         _fx = StateObject(wrappedValue: fxEngine ?? SakugaFXEngine())
         _appeared = State(initialValue: disableEntranceAnimationForPreview)
+        _showSwarmRadar = State(initialValue: initialShowSwarmRadar)
     }
 
     public var body: some View {
@@ -61,19 +64,30 @@ public struct NestDashboardView: View {
                 headerRow
                     .staggeredReveal(shown: appeared, index: 0)
 
-                dailyPulseCard
-                    .staggeredReveal(shown: appeared, index: 1)
+                if showSwarmRadar, state.activeSessionCount > 0 {
+                    swarmRadarDeck
+                        .frame(height: 216)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                } else {
+                    VStack(spacing: PanelGrid.sectionGap) {
+                        dailyPulseCard
+                            .staggeredReveal(shown: appeared, index: 1)
 
-                modeSwitcherCard
-                    .staggeredReveal(shown: appeared, index: 2)
+                        modeSwitcherCard
+                            .staggeredReveal(shown: appeared, index: 2)
 
-                slidersCard
-                    .staggeredReveal(shown: appeared, index: 3)
+                        slidersCard
+                            .staggeredReveal(shown: appeared, index: 3)
+                    }
+                    .frame(height: 216)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                }
 
                 footerRow
                     .staggeredReveal(shown: appeared, index: 4)
             }
             .padding(PanelGrid.outerPad)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: showSwarmRadar)
 
             // Front micro-VFX layer (delicate stardust & pastel glints)
             SakugaFXCanvasView(engine: fx, layer: .front)
@@ -83,7 +97,7 @@ public struct NestDashboardView: View {
         .foregroundStyle(SakugaPalette.textPrimary(for: colorScheme))
         .onAppear {
             agyPluginInstalled = AntigravityBridgeService.isGlobalPluginInstalled()
-            launchAtLoginEnabled = LaunchAtLoginManager.isEnabled
+            launchAtLoginEnabled = LaunchAtLoginManager.refresh()
             state.rolloverDailyPulseIfNeeded()
             if !disableEntranceAnimationForPreview {
                 appeared = false
@@ -100,6 +114,11 @@ public struct NestDashboardView: View {
             withAnimation(.spring(response: 0.18, dampingFraction: 0.55)) { keystrokePulse = true }
             fx.later(150) {
                 withAnimation(.spring(response: 0.24, dampingFraction: 0.72)) { keystrokePulse = false }
+            }
+        }
+        .onChange(of: state.activeSessionCount) { _, count in
+            if count == 0 && showSwarmRadar {
+                showSwarmRadar = false
             }
         }
         .onChange(of: state.save.dailyPulse.aiTasksCompleted) { oldVal, newVal in
@@ -122,11 +141,22 @@ public struct NestDashboardView: View {
                 .foregroundStyle(SakugaPalette.textPrimary(for: colorScheme))
                 .lineLimit(1)
 
-            SakugaAgentStatusPill(
-                engine: fx,
-                visualState: resolvedAgentVisualState,
-                sessionCount: state.activeSessionCount
-            )
+            Button {
+                guard state.activeSessionCount > 0 else { return }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                    showSwarmRadar.toggle()
+                }
+            } label: {
+                SakugaAgentStatusPill(
+                    engine: fx,
+                    visualState: resolvedAgentVisualState,
+                    sessionCount: state.activeSessionCount,
+                    isRadarToggleable: state.activeSessionCount > 0,
+                    isRadarOpen: showSwarmRadar
+                )
+            }
+            .buttonStyle(.plain)
+            .help(state.activeSessionCount > 0 ? (showSwarmRadar ? "返回主控制面板" : "点击展开蜂群与会话详情雷达") : "Antigravity 待命中")
 
             Spacer(minLength: 4)
 
@@ -156,12 +186,210 @@ public struct NestDashboardView: View {
             return .done
         }
         guard state.activeSessionCount > 0 else { return .idle }
+        if state.orderedActiveSessions.contains(where: { $0.hasActiveError() || $0.hasUrgentSwarmBoard() }) {
+            return .error
+        }
+        if case .awaitingUser = state.agyActivity {
+            return .awaitingUser
+        }
+        switch state.activeWorkMode {
+        case .swarm: return .swarm
+        case .boost: return .boost
+        case .plan: return .plan
+        case .goal: return .goal
+        case .browser: return .tool
+        case .normal: break
+        }
         switch state.agyActivity {
         case .idle: return .idle
+        case .awaitingUser: return .awaitingUser
         case .thinking: return .thinking
         case .editingCode: return .editing
         case .runningCommand, .researching: return .tool
         case .backgroundTask: return .background
+        }
+    }
+
+    // MARK: - 1B. In-Place Fixed-Height Swarm & Session Detail Radar (0px Window Size Jump!)
+
+    @ViewBuilder
+    internal var swarmRadarDeck: some View {
+        let ordered = state.orderedActiveSessions
+        let session = state.displayedSession ?? ordered.first
+        let now = Date()
+
+        VStack(alignment: .leading, spacing: 7) {
+            if ordered.count > 1 {
+                HStack(spacing: 4) {
+                    ForEach(Array(ordered.prefix(3))) { item in
+                        let isSelected = (item.id == session?.id)
+                        let shortName = item.workspace.flatMap { $0.isEmpty ? nil : $0 } ?? "会话"
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                state.selectSessionInCarousel(id: item.id)
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: item.workMode.symbolName)
+                                    .font(.system(size: 8, weight: .bold))
+                                Text(shortName)
+                                    .font(.system(size: 9.2, weight: isSelected ? .bold : .medium, design: .rounded))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isSelected ? SakugaPalette.accent(for: colorScheme) : SakugaPalette.textSecondary(for: colorScheme))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isSelected ? SakugaPalette.violet.opacity(0.14) : SakugaPalette.trackBg(for: colorScheme))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 2)
+                }
+            }
+
+            if let session {
+                if disableEntranceAnimationForPreview {
+                    swarmRadarCardsBody(session: session, now: now)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .clipped()
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        swarmRadarCardsBody(session: session, now: now)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func swarmRadarCardsBody(session: AntigravitySessionSnapshot, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Plan Objective / Goal Line
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 5) {
+                    Image(systemName: session.workMode.symbolName)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(session.workMode == .swarm ? Color(red: 0.86, green: 0.56, blue: 0.14) : SakugaPalette.accent(for: colorScheme))
+                    Text(session.swarmTitle ?? session.workspace ?? "Antigravity 会话")
+                        .font(.system(size: 10.2, weight: .bold, design: .rounded))
+                        .foregroundStyle(SakugaPalette.textPrimary(for: colorScheme))
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if session.workMode == .swarm && session.swarmTotalAliveCount > 0 {
+                        Text("\(session.swarmWorkingCount)/\(session.swarmTotalAliveCount) 运行")
+                            .font(.system(size: 8.6, weight: .bold, design: .monospaced))
+                            .foregroundStyle(session.swarmWorkingCount > 0 ? Color(red: 0.14, green: 0.68, blue: 0.44) : SakugaPalette.textSecondary(for: colorScheme))
+                    }
+                }
+
+                if let line = session.swarmGoalLine ?? session.focusDetail ?? session.workGoal, !line.isEmpty {
+                    Text(line)
+                        .font(.system(size: 9.0, weight: .regular, design: .rounded))
+                        .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme))
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SakugaCardSurface(cornerRadius: 10))
+
+            // Worker Roster
+            if !session.subagents.isEmpty {
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text("星灵成员（\(session.swarmTotalAliveCount)）")
+                        .font(.system(size: 8.6, weight: .bold, design: .rounded))
+                        .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme))
+
+                    ForEach(session.subagents) { w in
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(radarWorkerColor(w.status))
+                                .frame(width: 5.5, height: 5.5)
+                            Text(w.role)
+                                .font(.system(size: 9.0, weight: .bold, design: .rounded))
+                                .foregroundStyle(SakugaPalette.textPrimary(for: colorScheme))
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            if let g = w.goal, !g.isEmpty, g != w.status.shortLabel {
+                                Text(g)
+                                    .font(.system(size: 8.6, weight: .regular, design: .rounded))
+                                    .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
+                            Text(w.status.shortLabel)
+                                .font(.system(size: 8.0, weight: .bold, design: .rounded))
+                                .foregroundStyle(radarWorkerColor(w.status))
+                        }
+                    }
+                }
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SakugaCardSurface(cornerRadius: 10))
+            }
+
+            // Recent `board.jsonl` Feed
+            if !session.swarmBoardRecent.isEmpty {
+                VStack(alignment: .leading, spacing: 3.5) {
+                    Text("看板动态")
+                        .font(.system(size: 8.6, weight: .bold, design: .rounded))
+                        .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme))
+
+                    ForEach(Array(session.swarmBoardRecent.prefix(3))) { entry in
+                        VStack(alignment: .leading, spacing: 1.0) {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(radarBoardColor(entry.kind))
+                                    .frame(width: 4.8, height: 4.8)
+                                Text(entry.agent)
+                                    .font(.system(size: 8.6, weight: .bold, design: .rounded))
+                                    .foregroundStyle(SakugaPalette.textPrimary(for: colorScheme))
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                Text(entry.relativeTimeLabel(now: now))
+                                    .font(.system(size: 7.8, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme))
+                            }
+                            Text(entry.summary)
+                                .font(.system(size: 8.5, weight: .regular, design: .rounded))
+                                .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme))
+                                .lineLimit(1)
+                        }
+                        if entry.id != session.swarmBoardRecent.prefix(3).last?.id {
+                            Rectangle()
+                                .fill(SakugaPalette.divider(for: colorScheme))
+                                .frame(height: 0.6)
+                        }
+                    }
+                }
+                .padding(.horizontal, 9.5)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SakugaCardSurface(cornerRadius: 10))
+            }
+        }
+    }
+
+    private func radarWorkerColor(_ status: SwarmWorkerStatus) -> Color {
+        switch status {
+        case .working: return Color(red: 0.14, green: 0.72, blue: 0.46)
+        case .background: return SakugaPalette.sky
+        case .waiting: return SakugaPalette.textSecondary(for: colorScheme)
+        case .stalled: return Color(red: 0.90, green: 0.56, blue: 0.14)
+        case .alert: return SakugaPalette.danger
+        }
+    }
+
+    private func radarBoardColor(_ kind: SwarmBoardEventKind) -> Color {
+        switch kind {
+        case .urgent: return SakugaPalette.danger
+        case .breakthrough: return Color(red: 0.88, green: 0.58, blue: 0.10)
+        case .handoff: return SakugaPalette.accent(for: colorScheme)
         }
     }
 

@@ -149,7 +149,7 @@ final class AntigravityBridgeTests: XCTestCase {
         // Backdate lastUserKeystrokeAt past 0.85s -> AI cadence resumes across acts and spawns stardust!
         state.starlightParticles.removeAll()
         state.lastUserKeystrokeAt = Date().addingTimeInterval(-1.2)
-        for _ in 0..<18 {
+        for _ in 0..<45 {
             brain.fireAICadenceStep()
         }
         XCTAssertGreaterThan(state.starlightParticles.count, 0)

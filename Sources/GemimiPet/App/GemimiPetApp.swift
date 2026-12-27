@@ -10,6 +10,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var agyBridge: AntigravityBridgeService!
     private var mediaGrooveDetector: SystemMediaGrooveDetector!
     private var islandController: DesktopIslandController!
+    private var attentionNotifier: AttentionNotifier!
 
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
@@ -30,6 +31,16 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         self.typingMonitor = keyMonitor
         self.agyBridge = bridgeService
         self.mediaGrooveDetector = grooveDetector
+
+        let notifier = AttentionNotifier(state: gameState)
+        self.attentionNotifier = notifier
+        bridgeService.onAttentionChanged = { [weak notifier] sessionID, workspace, event in
+            if let event {
+                notifier?.post(event, sessionID: sessionID, workspace: workspace)
+            } else {
+                notifier?.clear(sessionID: sessionID)
+            }
+        }
 
         // Ensure global Antigravity plugin (`~/.gemini/config/plugins/gemimi-pet/`) is auto-installed & up-to-date on ANY Mac!
         _ = AntigravityBridgeService.ensureGlobalPluginUpToDate()
@@ -117,14 +128,37 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        state.$activeSessions
-            .sink { [weak self] sessions in
+        Publishers.CombineLatest3(state.$activeSessions, state.$activeWorkMode, state.$agyActivity)
+            .sink { [weak self] sessions, mode, activity in
                 guard let self else { return }
-                if !sessions.isEmpty {
-                    self.statusItem.button?.title = sessions.count > 1 ? " AI×\(sessions.count)" : " AI"
-                } else {
+                guard !sessions.isEmpty else {
                     self.statusItem.button?.title = ""
+                    return
                 }
+                let hasErr = sessions.values.contains(where: { $0.hasActiveError() || $0.hasUrgentSwarmBoard() })
+                let isAwaiting: Bool
+                if case .awaitingUser = activity {
+                    isAwaiting = true
+                } else {
+                    isAwaiting = sessions.values.contains(where: { $0.isAwaitingUser })
+                }
+                let tag: String
+                if hasErr {
+                    tag = "告警"
+                } else if isAwaiting {
+                    tag = "待确认"
+                } else if mode == .swarm,
+                          let swarmSnap = sessions.values.first(where: { $0.workMode == .swarm }),
+                          swarmSnap.swarmTotalAliveCount > 0 {
+                    let active = swarmSnap.swarmWorkingCount
+                    tag = active > 0 ? "蜂群 \(active)/\(swarmSnap.swarmTotalAliveCount)" : "蜂群"
+                } else if let modeBadge = mode.shortBadge {
+                    tag = modeBadge
+                } else {
+                    tag = "AI"
+                }
+                let suffix = (sessions.count > 1 && !tag.contains("/")) ? "×\(sessions.count)" : ""
+                self.statusItem.button?.title = " \(tag)\(suffix)"
             }
             .store(in: &cancellables)
 
@@ -205,6 +239,9 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 keyEquivalent: ""
             )
             menu.addItem(clickItem)
+            let notifyItem = NSMenuItem(title: "待确认 / 中断时发系统通知", action: #selector(toggleAttentionNotifications), keyEquivalent: "")
+            notifyItem.state = state.save.attentionNotificationsEnabled ? .on : .off
+            menu.addItem(notifyItem)
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 Gemimi", action: #selector(quitAction), keyEquivalent: "q")
             statusItem.menu = menu
@@ -240,6 +277,10 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         } else {
             openPopoverFromMenuBar()
         }
+    }
+
+    @objc private func toggleAttentionNotifications() {
+        state.toggleAttentionNotifications()
     }
 
     @objc private func toggleClickThrough() {

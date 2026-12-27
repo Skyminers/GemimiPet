@@ -3,14 +3,25 @@ import ServiceManagement
 import SwiftUI
 
 /// Native `SMAppService` launch-at-login helper (gracefully no-ops in unbundled `swift test` runs).
+@MainActor
 public enum LaunchAtLoginManager {
     public static var isSupportedAppBundle: Bool {
         Bundle.main.bundlePath.hasSuffix(".app")
     }
 
+    private static var cachedIsEnabled: Bool?
+
+    /// Cached: `SMAppService.status` is a synchronous XPC round-trip, and SwiftUI bodies read this on every refresh.
     public static var isEnabled: Bool {
-        guard isSupportedAppBundle else { return false }
-        return SMAppService.mainApp.status == .enabled
+        cachedIsEnabled ?? refresh()
+    }
+
+    /// Re-reads the real status (it can also be changed in System Settings).
+    @discardableResult
+    public static func refresh() -> Bool {
+        let enabled = isSupportedAppBundle && SMAppService.mainApp.status == .enabled
+        cachedIsEnabled = enabled
+        return enabled
     }
 
     @discardableResult
@@ -26,8 +37,9 @@ public enum LaunchAtLoginManager {
                     try SMAppService.mainApp.unregister()
                 }
             }
-            return isEnabled == enabled
+            return refresh() == enabled
         } catch {
+            refresh()
             return false
         }
     }
@@ -153,6 +165,7 @@ public struct SavePayload: Codable {
     public var widgetOpacityPercent: Int = 100
     public var clickThroughOpacityPercent: Int = 78
     public var widgetScalePercent: Int = 100
+    public var attentionNotificationsEnabled: Bool = true
 
     public var petNickname: String = "Gemimi"
     public var lastSavedAt: Date = Date()
@@ -162,6 +175,7 @@ public struct SavePayload: Codable {
     enum CodingKeys: String, CodingKey {
         case dailyPulse, totalKeystrokes
         case inputMode, clickThroughLocked, widgetOpacityPercent, clickThroughOpacityPercent, widgetScalePercent
+        case attentionNotificationsEnabled
         case petNickname, lastSavedAt
     }
 
@@ -201,6 +215,8 @@ public struct SavePayload: Codable {
         let decodedScale = try c.decodeIfPresent(Int.self, forKey: .widgetScalePercent) ?? defaults.widgetScalePercent
         self.widgetScalePercent = min(max(decodedScale, 70), 135)
 
+        self.attentionNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .attentionNotificationsEnabled) ?? defaults.attentionNotificationsEnabled
+
         self.petNickname = try c.decodeIfPresent(String.self, forKey: .petNickname) ?? defaults.petNickname
         self.lastSavedAt = try c.decodeIfPresent(Date.self, forKey: .lastSavedAt) ?? defaults.lastSavedAt
     }
@@ -214,6 +230,7 @@ public struct SavePayload: Codable {
         try c.encode(widgetOpacityPercent, forKey: .widgetOpacityPercent)
         try c.encode(clickThroughOpacityPercent, forKey: .clickThroughOpacityPercent)
         try c.encode(widgetScalePercent, forKey: .widgetScalePercent)
+        try c.encode(attentionNotificationsEnabled, forKey: .attentionNotificationsEnabled)
         try c.encode(petNickname, forKey: .petNickname)
         try c.encode(lastSavedAt, forKey: .lastSavedAt)
     }
@@ -270,11 +287,15 @@ public final class GameState: ObservableObject {
     @Published public var activeSessions: [String: AntigravitySessionSnapshot] = [:]
     @Published public var spawnedWisps: [SpawnedSubagentWispEntry] = []
     @Published public var agyActivity: AntigravityActivityPhase = .idle
+    @Published public var activeWorkMode: AntigravityWorkMode = .normal
+    @Published public var focusedSessionID: String?
     @Published public var sessionCarouselIndex: Int = 0
     @Published public var subagentTickerIndex: Int = 0
     public var carouselHoldUntil: Date = .distantPast
+    public var focusHysteresisUntil: Date = .distantPast
     public var isCarouselHoverPaused: Bool = false
     nonisolated public static let carouselManualHoldDuration: TimeInterval = 25.0
+    nonisolated public static let focusHysteresisDuration: TimeInterval = 6.0
     @Published public var lastCompletedWorkspace: String?
     @Published public var activeWorkspacePath: String?
     public var onInputModeChanged: ((CompanionInputMode) -> Void)?
@@ -390,31 +411,54 @@ public final class GameState: ObservableObject {
         }
     }
 
-    /// The session currently showcased on Hakimi's floating AI telemetry card (auto-rotates across workspaces!).
-    public var displayedSession: AntigravitySessionSnapshot? {
+    /// The single unified session currently embodied by BOTH Gemimi's live Metal/Brain state AND her floating telemetry card!
+    public var focusedSession: AntigravitySessionSnapshot? {
         let list = orderedActiveSessions
         guard !list.isEmpty else { return nil }
+        if let fid = focusedSessionID, let match = list.first(where: { $0.id == fid }) {
+            return match
+        }
         return list[sessionCarouselIndex % list.count]
+    }
+
+    /// Alias kept for UI & test readability — always strictly synchronized with `focusedSession`.
+    public var displayedSession: AntigravitySessionSnapshot? {
+        focusedSession
     }
 
     public func advanceSessionCarousel(manual: Bool = false, now: Date = Date()) {
         let list = orderedActiveSessions
+        guard !list.isEmpty else {
+            sessionCarouselIndex = 0
+            focusedSessionID = nil
+            return
+        }
         if list.count > 1 {
-            sessionCarouselIndex = (sessionCarouselIndex + 1) % list.count
+            let currentIdx = focusedSessionID.flatMap { fid in list.firstIndex(where: { $0.id == fid }) }
+                ?? (sessionCarouselIndex % list.count)
+            let nextIdx = (currentIdx + 1) % list.count
+            sessionCarouselIndex = nextIdx
+            focusedSessionID = list[nextIdx].id
         } else {
             sessionCarouselIndex = 0
+            focusedSessionID = list[0].id
         }
         subagentTickerIndex += 1
         if manual {
             carouselHoldUntil = now.addingTimeInterval(Self.carouselManualHoldDuration)
         }
+        focusHysteresisUntil = now.addingTimeInterval(Self.focusHysteresisDuration)
+        recomputePrimaryAntigravityActivity(now: now)
     }
 
     public func selectSessionInCarousel(id: String, now: Date = Date()) {
         let list = orderedActiveSessions
         if let idx = list.firstIndex(where: { $0.id == id }) {
             sessionCarouselIndex = idx
+            focusedSessionID = id
             carouselHoldUntil = now.addingTimeInterval(Self.carouselManualHoldDuration)
+            focusHysteresisUntil = now.addingTimeInterval(Self.focusHysteresisDuration)
+            recomputePrimaryAntigravityActivity(now: now)
         }
     }
 
@@ -422,8 +466,19 @@ public final class GameState: ObservableObject {
         id: String,
         workspace: String?,
         phase: AntigravityActivityPhase,
+        workMode: AntigravityWorkMode? = nil,
         workGoal: String? = nil,
         focusDetail: String? = nil,
+        swarmTitle: String? = nil,
+        swarmGoalLine: String? = nil,
+        swarmThreads: [SwarmThreadSummary]? = nil,
+        swarmBoardRecent: [SwarmBoardEntry]? = nil,
+        swarmTotalAliveCount: Int? = nil,
+        stepProgress: AntigravityStepProgress? = nil,
+        isAwaitingUser: Bool? = nil,
+        errorSummary: String? = nil,
+        errorAlertTTL: TimeInterval? = nil,
+        clearError: Bool = false,
         ttl: TimeInterval,
         now: Date = Date()
     ) {
@@ -431,22 +486,127 @@ public final class GameState: ObservableObject {
         let sid = id.isEmpty ? "default" : id
         let existing = activeSessions[sid]
         let preservedWorkspace = workspace ?? existing?.workspace
+        let resolvedMode = workMode ?? existing?.workMode ?? .normal
         let resolvedGoal = (workGoal?.isEmpty == false) ? workGoal : existing?.workGoal
-        let resolvedFocus = (focusDetail?.isEmpty == false) ? focusDetail : existing?.focusDetail
+        let resolvedSwarmTitle = (swarmTitle?.isEmpty == false) ? swarmTitle : existing?.swarmTitle
+        let resolvedSwarmGoalLine = (swarmGoalLine?.isEmpty == false) ? swarmGoalLine : existing?.swarmGoalLine
+        let resolvedSwarmThreads = swarmThreads ?? existing?.swarmThreads ?? []
+        let resolvedSwarmBoard = swarmBoardRecent ?? existing?.swarmBoardRecent ?? []
+        let resolvedSwarmTotal = swarmTotalAliveCount ?? existing?.swarmTotalAliveCount ?? 0
+        let resolvedSteps = stepProgress ?? existing?.stepProgress
+        let resolvedAwaiting: Bool
+        if let explicitAwait = isAwaitingUser {
+            resolvedAwaiting = explicitAwait
+        } else if case .awaitingUser = phase {
+            resolvedAwaiting = true
+        } else {
+            resolvedAwaiting = false
+        }
+        // Once the user has answered, the old question/approval prompt must not linger as the session's goal line.
+        let answeredPrompt = (existing?.isAwaitingUser == true) && !resolvedAwaiting
+        let resolvedFocus = (focusDetail?.isEmpty == false) ? focusDetail : (answeredPrompt ? nil : existing?.focusDetail)
+
+        let resolvedErrSummary: String?
+        let resolvedErrUntil: Date?
+        if let errorSummary, !errorSummary.isEmpty {
+            resolvedErrSummary = errorSummary
+            resolvedErrUntil = now.addingTimeInterval(max(4, errorAlertTTL ?? 14.0))
+        } else if clearError {
+            resolvedErrSummary = nil
+            resolvedErrUntil = nil
+        } else {
+            resolvedErrSummary = existing?.lastErrorSummary
+            resolvedErrUntil = existing?.errorAlertUntil
+        }
+
         let preservedSubagents = (existing?.subagents ?? []).filter { $0.expiresAt > now }
 
-        activeSessions[sid] = AntigravitySessionSnapshot(
+        let updatedSnap = AntigravitySessionSnapshot(
             id: sid,
             workspace: preservedWorkspace,
             phase: phase,
+            workMode: resolvedMode,
             workGoal: resolvedGoal,
             focusDetail: resolvedFocus,
+            swarmTitle: resolvedSwarmTitle,
+            swarmGoalLine: resolvedSwarmGoalLine,
+            swarmThreads: resolvedSwarmThreads,
+            swarmBoardRecent: resolvedSwarmBoard,
+            swarmTotalAliveCount: max(resolvedSwarmTotal, preservedSubagents.count),
+            stepProgress: resolvedSteps,
             subagents: preservedSubagents,
+            isAwaitingUser: resolvedAwaiting,
+            lastErrorSummary: resolvedErrSummary,
+            errorAlertUntil: resolvedErrUntil,
             updatedAt: now,
             expiresAt: now.addingTimeInterval(max(5, ttl))
         )
-        clampCarouselIndex()
-        recomputePrimaryAntigravityActivity()
+        activeSessions[sid] = updatedSnap
+        resolveFocusAfterUpsert(incoming: updatedSnap, now: now)
+        recomputePrimaryAntigravityActivity(now: now)
+    }
+
+    /// Priority-tiered multi-session focus arbitration with anti-thrash hysteresis:
+    /// - Urgent Tier 4 (error or awaiting user input) ALWAYS smoothly preempts lower-tier sessions so nothing critical is missed;
+    /// - Higher-priority foreground activity (e.g. `editingCode` / `swarm` / `boost` over passive `thinking`) upgrades focus unless user manually pinned another session;
+    /// - Equal- or lower-tier background pings NEVER hijack Gemimi's focus — preventing chaotic multi-session ping-pong!
+    private func resolveFocusAfterUpsert(incoming: AntigravitySessionSnapshot, now: Date) {
+        let list = orderedActiveSessions
+        guard !list.isEmpty else {
+            focusedSessionID = nil
+            sessionCarouselIndex = 0
+            return
+        }
+
+        guard let curID = focusedSessionID,
+              let curSnap = activeSessions[curID] else {
+            // Filling an empty slot isn't a switch, so it doesn't start the anti-thrash window.
+            focusedSessionID = incoming.id
+            syncCarouselIndexToFocusedSession(list: list)
+            return
+        }
+
+        if curID == incoming.id {
+            syncCarouselIndexToFocusedSession(list: list)
+            return
+        }
+
+        let incomingTier = incoming.attentionTier(at: now)
+        let currentTier = curSnap.attentionTier(at: now)
+        let isManualPinned = now < carouselHoldUntil
+
+        if incomingTier >= 4 && currentTier < 4 {
+            // Urgent error or user-approval prompt always surfaces immediately!
+            focusedSessionID = incoming.id
+            focusHysteresisUntil = now.addingTimeInterval(Self.focusHysteresisDuration)
+        } else if !isManualPinned && incomingTier > currentTier && now >= focusHysteresisUntil {
+            // Strictly higher foreground activity tier takes focus, but never within the hysteresis window of the last switch!
+            focusedSessionID = incoming.id
+            focusHysteresisUntil = now.addingTimeInterval(Self.focusHysteresisDuration)
+        }
+        syncCarouselIndexToFocusedSession(list: list)
+    }
+
+    private func syncCarouselIndexToFocusedSession(list: [AntigravitySessionSnapshot]? = nil) {
+        let ordered = list ?? orderedActiveSessions
+        guard !ordered.isEmpty else {
+            sessionCarouselIndex = 0
+            focusedSessionID = nil
+            return
+        }
+        if let fid = focusedSessionID,
+           let idx = ordered.firstIndex(where: { $0.id == fid }) {
+            sessionCarouselIndex = idx
+        } else {
+            let best = ordered.max { lhs, rhs in
+                let lt = lhs.attentionTier()
+                let rt = rhs.attentionTier()
+                if lt != rt { return lt < rt }
+                return lhs.updatedAt < rhs.updatedAt
+            } ?? ordered[0]
+            focusedSessionID = best.id
+            sessionCarouselIndex = ordered.firstIndex(where: { $0.id == best.id }) ?? 0
+        }
     }
 
     public func registerSubagentActivity(
@@ -462,7 +622,7 @@ public final class GameState: ObservableObject {
         let sid = sessionID.isEmpty ? "default" : sessionID
         if var snap = activeSessions[sid] {
             snap.subagents.removeAll { $0.id == id || $0.expiresAt <= now }
-            if snap.subagents.count >= 4 {
+            if snap.subagents.count >= 6 {
                 snap.subagents.removeFirst()
             }
             snap.subagents.append(SubagentActivityDetail(
@@ -477,15 +637,148 @@ public final class GameState: ObservableObject {
             activeSessions[sid] = snap
         }
         spawnSubagentWisp(id: id, parentSessionID: sid, kind: kind, ttl: ttl, now: now)
+        syncFocusedModeToBridge()
+    }
+
+    public func removeSubagentActivity(sessionID: String, matchingRolePrefix rolePrefix: String) {
+        let sid = sessionID.isEmpty ? "default" : sessionID
+        let lowerPrefix = rolePrefix.lowercased()
+        var removedIDs: Set<String> = []
+        if var snap = activeSessions[sid] {
+            for sub in snap.subagents where sub.role.lowercased() == lowerPrefix || sub.role.lowercased().hasPrefix(lowerPrefix + "-") {
+                removedIDs.insert(sub.id)
+            }
+            snap.subagents.removeAll { removedIDs.contains($0.id) }
+            activeSessions[sid] = snap
+        }
+        if !removedIDs.isEmpty {
+            spawnedWisps.removeAll { removedIDs.contains($0.id) }
+            syncSubagentWispsToBridge()
+            syncFocusedModeToBridge()
+            live2dBridge.playSignatureMotion(.subagentRecall)
+        }
+    }
+
+    public func removeSubagentActivity(sessionID: String, id: String) {
+        let sid = sessionID.isEmpty ? "default" : sessionID
+        guard var snap = activeSessions[sid], snap.subagents.contains(where: { $0.id == id }) else { return }
+        snap.subagents.removeAll { $0.id == id }
+        activeSessions[sid] = snap
+        spawnedWisps.removeAll { $0.id == id }
+        syncSubagentWispsToBridge()
+        syncFocusedModeToBridge()
+    }
+
+    public struct ReconciledWorkerSpec: Equatable {
+        public let id: String
+        public let role: String
+        public let goal: String?
+        public let kind: SubagentWispKind
+        public let status: SwarmWorkerStatus
+        public let lastActiveAt: Date?
+        public let justSpokeUntil: Date?
+
+        public init(
+            id: String,
+            role: String,
+            goal: String?,
+            kind: SubagentWispKind,
+            status: SwarmWorkerStatus = .working,
+            lastActiveAt: Date? = nil,
+            justSpokeUntil: Date? = nil
+        ) {
+            self.id = id
+            self.role = role
+            self.goal = goal
+            self.kind = kind
+            self.status = status
+            self.lastActiveAt = lastActiveAt
+            self.justSpokeUntil = justSpokeUntil
+        }
+    }
+
+    /// Quietly synchronizes a session's authoritative live subagent/swarm worker list (e.g., from Antigravity's `members.json`, `plan.json`, `board.jsonl` & SQLite store)
+    /// without spamming `@Published` emissions or re-triggering summon motions when nothing changed.
+    public func syncReconciledSubagents(
+        sessionID: String,
+        workers: [ReconciledWorkerSpec],
+        totalAliveCount: Int? = nil,
+        ttl: TimeInterval = 50,
+        now: Date = Date()
+    ) {
+        guard save.inputMode.allowsAntigravity else { return }
+        let sid = sessionID.isEmpty ? "default" : sessionID
+        guard var snap = activeSessions[sid] else { return }
+
+        let capped = Array(workers.prefix(6))
+        let existingKeys = snap.subagents.map {
+            "\($0.id)|\($0.role)|\($0.goal ?? "")|\($0.kind.rawValue)|\($0.status.rawValue)|\($0.justSpokeUntil?.timeIntervalSince1970 ?? 0)"
+        }
+        let incomingKeys = capped.map {
+            "\($0.id)|\($0.role)|\($0.goal ?? "")|\($0.kind.rawValue)|\($0.status.rawValue)|\($0.justSpokeUntil?.timeIntervalSince1970 ?? 0)"
+        }
+        let newDetails = capped.map { w in
+            SubagentActivityDetail(
+                id: w.id,
+                role: w.role,
+                goal: w.goal,
+                kind: w.kind,
+                status: w.status,
+                lastActiveAt: w.lastActiveAt,
+                justSpokeUntil: w.justSpokeUntil,
+                updatedAt: now,
+                expiresAt: now.addingTimeInterval(max(15, ttl))
+            )
+        }
+
+        let resolvedTotal = max(totalAliveCount ?? workers.count, capped.count)
+        let rosterChanged = (existingKeys != incomingKeys) || (snap.swarmTotalAliveCount != resolvedTotal)
+        let needsRefresh = snap.subagents.contains(where: { $0.expiresAt.timeIntervalSince(now) < 18 })
+        if rosterChanged || needsRefresh {
+            snap.subagents = newDetails
+            snap.swarmTotalAliveCount = resolvedTotal
+            activeSessions[sid] = snap
+        }
+
+        let incomingWispIDs = Set(capped.map(\.id))
+        let existingWispIDs = Set(spawnedWisps.filter { $0.parentSessionID == sid }.map(\.id))
+        let wispsNeedRefresh = spawnedWisps.contains(where: { $0.parentSessionID == sid && $0.expiresAt.timeIntervalSince(now) < 18 })
+        if incomingWispIDs != existingWispIDs || rosterChanged || wispsNeedRefresh {
+            spawnedWisps.removeAll { $0.parentSessionID == sid }
+            for w in capped {
+                let effectiveWispKind: SubagentWispKind = (w.status == .alert || w.status == .stalled) ? .urgentCoral : w.kind
+                spawnedWisps.append(SpawnedSubagentWispEntry(
+                    id: w.id,
+                    parentSessionID: sid,
+                    kind: effectiveWispKind,
+                    expiresAt: now.addingTimeInterval(max(15, ttl))
+                ))
+            }
+            syncSubagentWispsToBridge(now: now)
+            syncFocusedModeToBridge()
+        }
+    }
+
+    private func syncFocusedModeToBridge() {
+        guard save.inputMode.allowsAntigravity, let primary = focusedSession else {
+            live2dBridge.setAntigravityWorkMode(.normal, swarmNodeCount: 0, concurrentSessions: 0, isAwaitingUser: false)
+            return
+        }
+        let isAwaiting = primary.isAwaitingUser || {
+            if case .awaitingUser = primary.phase { return true }
+            return false
+        }()
+        let swarmNodes = max(primary.subagents.count, primary.workMode == .swarm ? 2 : 0)
+        live2dBridge.setAntigravityWorkMode(
+            primary.workMode,
+            swarmNodeCount: swarmNodes,
+            concurrentSessions: activeSessions.count,
+            isAwaitingUser: isAwaiting
+        )
     }
 
     private func clampCarouselIndex() {
-        let count = activeSessions.count
-        if count <= 1 {
-            sessionCarouselIndex = 0
-        } else if sessionCarouselIndex >= count {
-            sessionCarouselIndex = sessionCarouselIndex % count
-        }
+        syncCarouselIndexToFocusedSession()
     }
 
     public func removeAntigravitySession(id: String) -> AntigravitySessionSnapshot? {
@@ -493,7 +786,10 @@ public final class GameState: ObservableObject {
         let wasMultiOrHadWisps = (activeSessions.count > 1) || spawnedWisps.contains(where: { $0.parentSessionID == sid })
         let removed = activeSessions.removeValue(forKey: sid)
         spawnedWisps.removeAll { $0.parentSessionID == sid || $0.id == "session:\(sid)" }
-        clampCarouselIndex()
+        if focusedSessionID == sid {
+            focusedSessionID = nil
+        }
+        syncCarouselIndexToFocusedSession()
         recomputePrimaryAntigravityActivity()
         if wasMultiOrHadWisps && removed != nil {
             live2dBridge.playSignatureMotion(.subagentRecall)
@@ -515,7 +811,9 @@ public final class GameState: ObservableObject {
     public func pruneExpiredAntigravitySessions(now: Date = Date()) {
         // Zero-allocation fast path: NEVER touch `@Published` collections unless at least one item has actually expired!
         let hasExpiredSession = !activeSessions.isEmpty && activeSessions.values.contains { snap in
-            snap.expiresAt <= now || snap.subagents.contains(where: { $0.expiresAt <= now })
+            snap.expiresAt <= now
+                || snap.subagents.contains(where: { $0.expiresAt <= now })
+                || (snap.errorAlertUntil != nil && snap.errorAlertUntil! <= now)
         }
         let hasExpiredWisp = !spawnedWisps.isEmpty && spawnedWisps.contains(where: { $0.expiresAt <= now })
         guard hasExpiredSession || hasExpiredWisp else { return }
@@ -528,10 +826,21 @@ public final class GameState: ObservableObject {
                 changed = true
             }
             for key in Array(updated.keys) {
-                if var snap = updated[key], snap.subagents.contains(where: { $0.expiresAt <= now }) {
-                    snap.subagents.removeAll { $0.expiresAt <= now }
-                    updated[key] = snap
-                    changed = true
+                if var snap = updated[key] {
+                    var mutated = false
+                    if snap.subagents.contains(where: { $0.expiresAt <= now }) {
+                        snap.subagents.removeAll { $0.expiresAt <= now }
+                        mutated = true
+                    }
+                    if let errUntil = snap.errorAlertUntil, errUntil <= now {
+                        snap.errorAlertUntil = nil
+                        snap.lastErrorSummary = nil
+                        mutated = true
+                    }
+                    if mutated {
+                        updated[key] = snap
+                        changed = true
+                    }
                 }
             }
             if changed {
@@ -543,14 +852,18 @@ public final class GameState: ObservableObject {
             changed = true
         }
         if changed {
-            clampCarouselIndex()
-            recomputePrimaryAntigravityActivity()
+            if let fid = focusedSessionID, activeSessions[fid] == nil {
+                focusedSessionID = nil
+            }
+            syncCarouselIndexToFocusedSession()
+            recomputePrimaryAntigravityActivity(now: now)
         }
     }
 
     public func clearAllAntigravitySessions() {
         activeSessions.removeAll()
         spawnedWisps.removeAll()
+        focusedSessionID = nil
         sessionCarouselIndex = 0
         recomputePrimaryAntigravityActivity()
     }
@@ -564,8 +877,10 @@ public final class GameState: ObservableObject {
     ) {
         guard save.inputMode.allowsAntigravity else { return }
         spawnedWisps.removeAll { $0.id == id }
-        if spawnedWisps.count >= 3 {
-            spawnedWisps.removeFirst()
+        // Cap per session: a global cap lets two busy swarms keep evicting each other's wisps (the bridge clamps what's shown).
+        if spawnedWisps.filter({ $0.parentSessionID == parentSessionID }).count >= 6,
+           let oldest = spawnedWisps.firstIndex(where: { $0.parentSessionID == parentSessionID }) {
+            spawnedWisps.remove(at: oldest)
         }
         spawnedWisps.append(SpawnedSubagentWispEntry(
             id: id,
@@ -585,32 +900,61 @@ public final class GameState: ObservableObject {
         }
     }
 
-    private func syncSubagentWispsToBridge() {
+    private func syncSubagentWispsToBridge(now: Date = Date()) {
         guard save.inputMode.allowsAntigravity else {
             live2dBridge.setSubagentWisps([])
             return
         }
-        var specs: [SubagentWispSpec] = spawnedWisps.map {
-            SubagentWispSpec(id: $0.id, kind: $0.kind)
+        let maxWisps = 6
+        let currentFocusID = focusedSession?.id
+
+        // Reserve up to 2 slots for other concurrent background sessions so parallel worlds are ALWAYS visible!
+        let otherSessions = orderedActiveSessions
+            .filter { $0.id != currentFocusID }
+            .sorted { lhs, rhs in
+                let lt = lhs.attentionTier(at: now)
+                let rt = rhs.attentionTier(at: now)
+                if lt != rt { return lt > rt }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+        let reservedForOthers = min(2, otherSessions.count)
+        let primaryCap = max(1, maxWisps - reservedForOthers)
+
+        var specs: [SubagentWispSpec] = []
+        // 1. Focused session's own swarm workers / subagents first (preserving chronological order)
+        let focusedWisps = spawnedWisps.filter { $0.parentSessionID == currentFocusID }
+        for entry in focusedWisps where specs.count < primaryCap {
+            specs.append(SubagentWispSpec(id: entry.id, kind: entry.kind))
         }
-        // Any additional concurrent Antigravity sessions beyond the primary session materialize as orbiting wisps too!
-        let sortedSessions = activeSessions.values.sorted { $0.updatedAt > $1.updatedAt }
-        if sortedSessions.count > 1 {
-            for secondary in sortedSessions.dropFirst() where specs.count < 3 {
-                let wispID = "session:\(secondary.id)"
-                if !specs.contains(where: { $0.id == wispID }) {
-                    let kind: SubagentWispKind
+        // 2. Remaining spawned wisps from other sessions if room remains before satellite slots
+        let secondarySpawned = spawnedWisps.filter { $0.parentSessionID != currentFocusID }
+        for entry in secondarySpawned where specs.count < primaryCap {
+            specs.append(SubagentWispSpec(id: entry.id, kind: entry.kind))
+        }
+        // 3. Dedicated constellation satellite wisps for EVERY other concurrent workspace session!
+        for secondary in otherSessions where specs.count < maxWisps {
+            let wispID = "session:\(secondary.id)"
+            if !specs.contains(where: { $0.id == wispID }) {
+                let kind: SubagentWispKind
+                if secondary.hasActiveError(at: now) {
+                    kind = .urgentCoral
+                } else if secondary.workMode == .swarm {
+                    kind = .swarmGold
+                } else if secondary.workMode == .boost {
+                    kind = .researchCyan
+                } else {
                     switch secondary.phase {
                     case .researching: kind = .researchCyan
                     case .runningCommand, .backgroundTask: kind = .browserAmber
                     case .editingCode: kind = .creativePink
+                    case .awaitingUser: kind = .creativePink
                     case .thinking, .idle: kind = .generalViolet
                     }
-                    specs.append(SubagentWispSpec(id: wispID, kind: kind))
                 }
+                specs.append(SubagentWispSpec(id: wispID, kind: kind))
             }
         }
-        live2dBridge.setSubagentWisps(Array(specs.prefix(3)))
+        live2dBridge.setSubagentWisps(Array(specs.prefix(maxWisps)))
     }
 
     /// Convenience single-session setter (used by quick preview & tests).
@@ -622,36 +966,97 @@ public final class GameState: ObservableObject {
         }
     }
 
-    private func recomputePrimaryAntigravityActivity() {
+    private func recomputePrimaryAntigravityActivity(now: Date = Date()) {
         guard save.inputMode.allowsAntigravity,
-              let latest = activeSessions.values.max(by: { $0.updatedAt < $1.updatedAt }) else {
-            agyActivity = .idle
+              let primary = focusedSession else {
+            if agyActivity != .idle { agyActivity = .idle }
+            if activeWorkMode != .normal { activeWorkMode = .normal }
             live2dBridge.setAIChoreographyMode(.none)
             live2dBridge.setHoloScreenMode(.hidden)
-            syncSubagentWispsToBridge()
-            refreshBaselineExpression()
+            live2dBridge.setAntigravityWorkMode(.normal, swarmNodeCount: 0, concurrentSessions: 0, isAwaitingUser: false)
+            syncSubagentWispsToBridge(now: now)
+            refreshBaselineExpression(now: now)
             return
         }
-        agyActivity = latest.phase
-        switch latest.phase {
+
+        if agyActivity != primary.phase {
+            agyActivity = primary.phase
+        }
+        if activeWorkMode != primary.workMode {
+            activeWorkMode = primary.workMode
+        }
+
+        let isSwarm = (primary.workMode == .swarm)
+        let isBoost = (primary.workMode == .boost)
+        let isPlan = (primary.workMode == .plan)
+        let isGoal = (primary.workMode == .goal)
+        let isAwaiting = primary.isAwaitingUser || {
+            if case .awaitingUser = primary.phase { return true }
+            return false
+        }()
+
+        switch primary.phase {
         case .idle:
             live2dBridge.setAIChoreographyMode(.none)
             live2dBridge.setHoloScreenMode(.hidden)
-        case .thinking:
+        case .awaitingUser:
             live2dBridge.setAIChoreographyMode(.pondering)
             live2dBridge.setHoloScreenMode(.deepAnalysis)
+        case .thinking:
+            live2dBridge.setAIChoreographyMode(.pondering)
+            if isSwarm {
+                live2dBridge.setHoloScreenMode(.swarmNetwork)
+            } else if isBoost {
+                live2dBridge.setHoloScreenMode(.boostOverdrive)
+            } else if isPlan {
+                live2dBridge.setHoloScreenMode(.planBlueprint)
+            } else {
+                live2dBridge.setHoloScreenMode(.deepAnalysis)
+            }
         case .editingCode:
             live2dBridge.setAIChoreographyMode(.codingSprint)
-            live2dBridge.setHoloScreenMode(.hidden)
+            // In normal mode, keep hands & keyboard 100% uncluttered (`.hidden`);
+            // in `.swarm` / `.boost`, keep the sleek subtle mode HUD open so the user sees live overdrive/swarm status!
+            if isSwarm {
+                live2dBridge.setHoloScreenMode(.swarmNetwork)
+            } else if isBoost {
+                live2dBridge.setHoloScreenMode(.boostOverdrive)
+            } else {
+                live2dBridge.setHoloScreenMode(.hidden)
+            }
         case .runningCommand, .backgroundTask:
             live2dBridge.setAIChoreographyMode(.scanning)
-            live2dBridge.setHoloScreenMode(.terminalMatrix)
+            if isSwarm {
+                live2dBridge.setHoloScreenMode(.swarmNetwork)
+            } else if isBoost {
+                live2dBridge.setHoloScreenMode(.boostOverdrive)
+            } else if isGoal {
+                live2dBridge.setHoloScreenMode(.terminalMatrix)
+            } else {
+                live2dBridge.setHoloScreenMode(.terminalMatrix)
+            }
         case .researching:
             live2dBridge.setAIChoreographyMode(.scanning)
-            live2dBridge.setHoloScreenMode(.fileInspector)
+            if isSwarm {
+                live2dBridge.setHoloScreenMode(.swarmNetwork)
+            } else if isBoost {
+                live2dBridge.setHoloScreenMode(.boostOverdrive)
+            } else if isPlan {
+                live2dBridge.setHoloScreenMode(.planBlueprint)
+            } else {
+                live2dBridge.setHoloScreenMode(.fileInspector)
+            }
         }
-        syncSubagentWispsToBridge()
-        refreshBaselineExpression()
+
+        let swarmNodes = max(primary.subagents.count, isSwarm ? 2 : 0)
+        live2dBridge.setAntigravityWorkMode(
+            primary.workMode,
+            swarmNodeCount: swarmNodes,
+            concurrentSessions: activeSessions.count,
+            isAwaitingUser: isAwaiting
+        )
+        syncSubagentWispsToBridge(now: now)
+        refreshBaselineExpression(now: now)
     }
 
     public func setInputMode(_ mode: CompanionInputMode) {
@@ -693,6 +1098,11 @@ public final class GameState: ObservableObject {
         let clamped = min(max(percent, 70), 135)
         guard save.widgetScalePercent != clamped else { return }
         save.widgetScalePercent = clamped
+        persistSave()
+    }
+
+    public func toggleAttentionNotifications() {
+        save.attentionNotificationsEnabled.toggle()
         persistSave()
     }
 
@@ -760,7 +1170,7 @@ public final class GameState: ObservableObject {
         case .happy:
             return .happySmile
         case .proud:
-            return .starryAwe
+            return .happySmile
         case .blush:
             return .shyBlush
         case .typing:
@@ -800,11 +1210,20 @@ public final class GameState: ObservableObject {
 
         let target: FacialExpression
         if agyActivity != .idle {
-            target = .curiousFocus
+            if case .awaitingUser = agyActivity {
+                target = .gentleSmile
+            } else if activeWorkMode == .boost {
+                target = .gentleSmile
+            } else if activeWorkMode == .plan {
+                target = .curiousPonder
+            } else {
+                // Agents run for a long time: rest on the everyday face, the choreography adds short focused glances.
+                target = .neutral
+            }
         } else if typingCombo >= 36 {
-            target = .starryAwe
-        } else if typingCombo >= 10 {
-            target = .curiousFocus
+            target = .gentleSmile
+        } else if isCozyDozing {
+            target = .cozyPeace
         } else {
             target = .neutral
         }
@@ -815,16 +1234,18 @@ public final class GameState: ObservableObject {
         live2dBridge.setContextExpression(target)
     }
 
-    public func say(_ text: String, mood: HakimiMood? = nil, duration: TimeInterval = 3.5) {
+    /// `expression` picks the face for this line; without it the face follows `mood`.
+    public func say(_ text: String, mood: HakimiMood? = nil, expression: FacialExpression? = nil, duration: TimeInterval = 3.5) {
         let now = Date()
         speechBubble = text
         speechExpiresAt = now.addingTimeInterval(duration)
         live2dBridge.notifySpeechStarted(duration: Float(duration))
         if let mood {
-            explicitExpressionLock = nil
+            let until = now.addingTimeInterval(duration)
+            explicitExpressionLock = expression.map { ($0, until) }
             currentMood = mood
-            moodOverrideUntil = now.addingTimeInterval(duration)
-            let expr = Self.expression(for: mood)
+            moodOverrideUntil = until
+            let expr = expression ?? Self.expression(for: mood)
             activeExpression = expr
             live2dBridge.setContextExpression(expr)
             if expr != .neutral {

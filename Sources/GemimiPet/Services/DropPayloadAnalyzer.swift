@@ -146,8 +146,8 @@ public enum DropPayloadAnalyzer {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
             text = csiRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
         }
-        // Strip OSC sequences: ESC ] ... BEL
-        if let oscRegex = try? NSRegularExpression(pattern: "\u{001B}\\][^\u{0007}]*\u{0007}") {
+        // Strip OSC sequences: ESC ] ... terminated by BEL or ST (ESC \), never running past the next escape
+        if let oscRegex = try? NSRegularExpression(pattern: "\u{001B}\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)") {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
             text = oscRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
         }
@@ -157,6 +157,38 @@ public enum DropPayloadAnalyzer {
             text = blankRegex.stringByReplacingMatches(in: text, range: range, withTemplate: "\n\n")
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Same layout as `JSONSerialization`'s `.prettyPrinted + .sortedKeys`, but prints doubles in shortest round-trip form
+    /// (`JSONSerialization` turns `1.1` into `1.1000000000000001`, silently corrupting the user's data).
+    static func prettyPrintJSON(_ value: Any, indent: Int = 0) -> String? {
+        let pad = String(repeating: "  ", count: indent + 1)
+        let closePad = String(repeating: "  ", count: indent)
+        switch value {
+        case let dict as [String: Any]:
+            if dict.isEmpty { return "{}" }
+            var rows: [String] = []
+            for key in dict.keys.sorted() {
+                guard let k = prettyPrintJSON(key), let item = dict[key], let v = prettyPrintJSON(item, indent: indent + 1) else { return nil }
+                rows.append("\(pad)\(k) : \(v)")
+            }
+            return "{\n" + rows.joined(separator: ",\n") + "\n\(closePad)}"
+        case let array as [Any]:
+            if array.isEmpty { return "[]" }
+            var rows: [String] = []
+            for item in array {
+                guard let v = prettyPrintJSON(item, indent: indent + 1) else { return nil }
+                rows.append(pad + v)
+            }
+            return "[\n" + rows.joined(separator: ",\n") + "\n\(closePad)]"
+        case let number as NSNumber where CFGetTypeID(number) != CFBooleanGetTypeID()
+            && !(number is NSDecimalNumber) && CFNumberIsFloatType(number):
+            let text = "\(number.doubleValue)"
+            return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
+        default:
+            guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
     }
 
     public static func analyzeText(
@@ -187,11 +219,7 @@ public enum DropPayloadAnalyzer {
            let rawData = stripped.data(using: .utf8),
            let jsonObj = try? JSONSerialization.jsonObject(with: rawData, options: []),
            (jsonObj is NSDictionary || jsonObj is NSArray),
-           let prettyData = try? JSONSerialization.data(
-               withJSONObject: jsonObj,
-               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-           ),
-           let prettyJSON = String(data: prettyData, encoding: .utf8) {
+           let prettyJSON = prettyPrintJSON(jsonObj) {
             let clippedForPrompt = prettyJSON.count > 12_000
                 ? String(prettyJSON.prefix(12_000)) + "\n// ... truncated ..."
                 : prettyJSON

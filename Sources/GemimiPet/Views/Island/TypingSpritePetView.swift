@@ -87,23 +87,79 @@ private struct FluidPulseBarsView: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate * (isHighTempo ? 6.2 : 3.2)
-            Canvas { ctx, size in
-                let grad = Gradient(colors: tintPair)
-                for idx in 0..<3 {
-                    let wave = 0.5 + 0.5 * sin(t + Double(idx) * 1.15)
-                    let barH = 3.5 + CGFloat(wave) * 6.5
-                    let x = CGFloat(idx) * 4.2 + 0.3
-                    let y = (size.height - barH) * 0.5
-                    let rect = CGRect(x: x, y: y, width: 2.2, height: barH)
-                    ctx.fill(
-                        Path(roundedRect: rect, cornerRadius: 1.1),
-                        with: .linearGradient(grad, startPoint: CGPoint(x: x, y: y), endPoint: CGPoint(x: x, y: y + barH))
-                    )
-                }
-            }
+        PulseBarsLayerView(isHighTempo: isHighTempo, tintPair: tintPair)
             .frame(width: 11, height: 11)
+            .allowsHitTesting(false)
+    }
+}
+
+/// The bars run as Core Animation loops: a SwiftUI timeline here re-laid out the whole widget 20 times a second.
+private struct PulseBarsLayerView: NSViewRepresentable {
+    let isHighTempo: Bool
+    let tintPair: [Color]
+
+    func makeNSView(context: Context) -> PulseBarsNSView { PulseBarsNSView() }
+
+    func updateNSView(_ view: PulseBarsNSView, context: Context) {
+        view.configure(isHighTempo: isHighTempo, colors: tintPair.map { NSColor($0).cgColor })
+    }
+}
+
+private final class PulseBarsNSView: NSView {
+    private let bars = (0..<3).map { _ in CAGradientLayer() }
+    private var isHighTempo: Bool?
+    private var colors: [CGColor] = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for (idx, bar) in bars.enumerated() {
+            bar.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            bar.bounds = CGRect(x: 0, y: 0, width: 2.2, height: 6.75)
+            bar.position = CGPoint(x: CGFloat(idx) * 4.2 + 1.4, y: 5.5)
+            bar.cornerRadius = 1.1
+            bar.startPoint = CGPoint(x: 0.5, y: 1)
+            bar.endPoint = CGPoint(x: 0.5, y: 0)
+            layer?.addSublayer(bar)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { startAnimating() }
+    }
+
+    func configure(isHighTempo: Bool, colors: [CGColor]) {
+        if colors != self.colors {
+            self.colors = colors
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            bars.forEach { $0.colors = colors }
+            CATransaction.commit()
+        }
+        if isHighTempo != self.isHighTempo {
+            self.isHighTempo = isHighTempo
+            startAnimating()
+        }
+    }
+
+    private func startAnimating() {
+        let speed = (isHighTempo ?? false) ? 6.2 : 3.2
+        for (idx, bar) in bars.enumerated() {
+            let pulse = CABasicAnimation(keyPath: "bounds.size.height")
+            pulse.fromValue = 3.5
+            pulse.toValue = 10.0
+            pulse.duration = .pi / speed
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            pulse.timeOffset = Double(idx) * 1.15 / speed
+            pulse.isRemovedOnCompletion = false
+            pulse.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            bar.add(pulse, forKey: "pulse")
         }
     }
 }
@@ -123,8 +179,8 @@ public struct TypingSpritePetView: View {
     @State private var hoverStrokeCount: Int = 0
     @State private var lastHoverStrokeAt: Date = .distantPast
 
-    public static let widgetWidth: CGFloat = 264
-    public static let widgetHeight: CGFloat = 318
+    public static let widgetWidth: CGFloat = 304
+    public static let widgetHeight: CGFloat = 418
     private static let spriteDisplaySize: CGFloat = 222
 
     public static func spriteSize(forScalePercent percent: Int) -> CGFloat {
@@ -136,8 +192,8 @@ public struct TypingSpritePetView: View {
         let clamped = CGFloat(min(max(percent, 70), 135)) / 100.0
         let s = spriteSize(forScalePercent: percent)
         return CGSize(
-            width: max(226, (widgetWidth * clamped).rounded()),
-            height: s + 96
+            width: max(268, (widgetWidth * clamped).rounded()),
+            height: s + 196
         )
     }
 
@@ -190,7 +246,22 @@ public struct TypingSpritePetView: View {
     public var body: some View {
         let sSize = currentSpriteSize
         let wSize = currentWidgetSize
+        let activeFamiliars: [SubagentActivityDetail] = (state.agyActivity != .idle)
+            ? (state.displayedSession?.subagents ?? [])
+            : []
+        let showRadarExpanded = isHovering && (!state.save.clickThroughLocked || state.isOptionPeekActive)
+
         ZStack(alignment: .bottom) {
+            // 0. Swarm status strip under the keyboard + boost speed sparks
+            SwarmFamiliarsView(
+                familiars: activeFamiliars,
+                workMode: (state.agyActivity != .idle) ? state.activeWorkMode : .normal,
+                spriteSize: sSize,
+                stageWidth: wSize.width
+            )
+            .padding(.bottom, shouldShowKeyboardPermPill ? 28 : 3)
+            .zIndex(12)
+
             ZStack(alignment: .topLeading) {
                 // 1. Direct-bridged Metal Live2D Renderer
                 Live2DPetMetalView(
@@ -327,6 +398,9 @@ public struct TypingSpritePetView: View {
                         _ = LaunchAtLoginManager.setEnabled(!LaunchAtLoginManager.isEnabled)
                     }
                 }
+                Button(state.save.attentionNotificationsEnabled ? "✓ 待确认 / 中断时发系统通知" : "待确认 / 中断时发系统通知") {
+                    state.toggleAttentionNotifications()
+                }
                 Button("打开控制面板...") {
                     onOpenPopover()
                 }
@@ -437,37 +511,38 @@ public struct TypingSpritePetView: View {
                         .transition(.microHeadFloat(enterY: 7, exitY: -4, enterScale: 0.95))
                         .allowsHitTesting(false)
                 } else if state.agyActivity != .idle, let session = state.displayedSession {
-                    // 6. Optical Velvet-Glass Antigravity Live Telemetry Card (Work Goal + Subagents + Calm Multi-Workspace Carousel)
+                    // 6. Minimalist Health Pill at Rest -> Expands on Hover / Option-Peek into Compact Swarm & Session Radar!
                     let ordered = state.orderedActiveSessions
-                    let idx = ordered.isEmpty ? 0 : (state.sessionCarouselIndex % ordered.count)
+                    let idx = ordered.firstIndex(where: { $0.id == session.id }) ?? 0
                     opticalAntigravityTelemetryCard(
                         session: session,
-                        totalSessions: ordered.count,
-                        currentIndex: idx
+                        orderedSessions: ordered,
+                        currentIndex: idx,
+                        expanded: showRadarExpanded
                     )
                     .padding(.bottom, 8)
                     .zIndex(15)
-                    .transition(.microHeadFloat(enterY: 9, exitY: -5, enterScale: 0.97))
+                    .transition(.microHeadFloat(enterY: 8, exitY: -4, enterScale: 0.97))
                 }
             }
-            .padding(.bottom, sSize - 12 + (shouldShowKeyboardPermPill ? 20 : 0))
+            .padding(.bottom, sSize - (state.activeWorkMode == .swarm ? 4 : 10) + (shouldShowKeyboardPermPill ? 20 : 0))
 
-            // 7. Sleek Optical Hover Micro-Bar (also reachable while holding `Option` ⌥ during click-through!)
-            if isHovering && (!state.save.clickThroughLocked || state.isOptionPeekActive) {
+            // 7. Sleek Optical Hover Micro-Bar (anchored neatly beside Gemimi's upper-right edge, reachable while holding `Option` ⌥!)
+            if showRadarExpanded {
                 HStack(spacing: 5) {
                     if state.save.clickThroughLocked && state.isOptionPeekActive {
-                        Text("⌥ 临时互动")
-                            .font(.system(size: 9.2, weight: .bold, design: .rounded))
+                        Text("⌥ 互动")
+                            .font(.system(size: 8.8, weight: .bold, design: .rounded))
                             .foregroundStyle(accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2.5)
                             .background(Capsule().fill(accent.opacity(0.12)))
                     } else if state.typingCombo >= 3 {
                         Text("×\(state.typingCombo)")
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .font(.system(size: 9.2, weight: .bold, design: .rounded))
                             .foregroundStyle(accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2.5)
                             .background(Capsule().fill(Color.white.opacity(0.90)))
                     }
 
@@ -486,7 +561,7 @@ public struct TypingSpritePetView: View {
                         onQuitApp()
                     }
                 }
-                .padding(4)
+                .padding(3.5)
                 .background(
                     Capsule(style: .continuous)
                         .fill(
@@ -514,15 +589,19 @@ public struct TypingSpritePetView: View {
                         )
                         .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.09), radius: 4, y: 1.5)
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.bottom, shouldShowKeyboardPermPill ? 32 : 8)
                 .padding(.trailing, 6)
+                .zIndex(25)
                 .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.24), value: state.speechBubble)
         .animation(.easeOut(duration: 0.26), value: state.pendingDropOffer)
         .animation(.easeOut(duration: 0.26), value: state.agyActivity)
+        .animation(.easeOut(duration: 0.26), value: state.activeWorkMode)
+        .animation(.easeInOut(duration: 0.36), value: state.focusedSessionID)
+        .animation(.spring(response: 0.28, dampingFraction: 0.80), value: showRadarExpanded)
         .animation(.easeInOut(duration: 0.42), value: state.sessionCarouselIndex)
         .animation(.easeInOut(duration: 0.42), value: state.subagentTickerIndex)
         .frame(width: wSize.width, height: wSize.height, alignment: .bottom)
@@ -536,21 +615,56 @@ public struct TypingSpritePetView: View {
 
     // MARK: - Optical Glass & Porcelain Components
 
-    private func descriptor(for phase: AntigravityActivityPhase) -> (status: String, isHighTempo: Bool, tint: [Color]) {
+    private func modeTintPair(for workMode: AntigravityWorkMode) -> [Color]? {
+        switch workMode {
+        case .normal:
+            return nil
+        case .swarm:
+            return [Color(red: 0.88, green: 0.58, blue: 0.12), Color(red: 0.56, green: 0.40, blue: 0.88)]
+        case .boost:
+            return [Color(red: 0.08, green: 0.66, blue: 0.84), Color(red: 0.90, green: 0.64, blue: 0.12)]
+        case .plan:
+            return [Color(red: 0.22, green: 0.48, blue: 0.88), Color(red: 0.48, green: 0.40, blue: 0.88)]
+        case .goal:
+            return [Color(red: 0.82, green: 0.58, blue: 0.14), Color(red: 0.16, green: 0.66, blue: 0.54)]
+        case .browser:
+            return [Color(red: 0.86, green: 0.52, blue: 0.14), Color(red: 0.18, green: 0.62, blue: 0.82)]
+        }
+    }
+
+    private func descriptor(
+        for phase: AntigravityActivityPhase,
+        workMode: AntigravityWorkMode = .normal,
+        hasError: Bool = false
+    ) -> (status: String, isHighTempo: Bool, tint: [Color]) {
+        let errorTint = [Color(red: 0.88, green: 0.34, blue: 0.32), Color(red: 0.90, green: 0.54, blue: 0.18)]
+        let baseTint = hasError ? errorTint : modeTintPair(for: workMode)
         switch phase {
         case .idle:
-            return ("待命中", false, [accent, accent.opacity(0.65)])
+            return ("待命中", false, baseTint ?? [accent, accent.opacity(0.65)])
+        case .awaitingUser:
+            return ("等你确认", false, hasError ? errorTint : [Color(red: 0.86, green: 0.40, blue: 0.66), Color(red: 0.54, green: 0.42, blue: 0.88)])
         case .thinking:
-            return ("思考构思中", false, [Color(red: 0.20, green: 0.58, blue: 0.86), Color(red: 0.52, green: 0.40, blue: 0.86)])
+            let label: String
+            switch workMode {
+            case .swarm: label = "蜂群编排中"
+            case .boost: label = "超频推演中"
+            case .plan: label = "规划推演中"
+            case .goal: label = "守望规划中"
+            case .browser: label = "浏览规划中"
+            case .normal: label = "思考构思中"
+            }
+            return (label, workMode == .boost, baseTint ?? [Color(red: 0.20, green: 0.58, blue: 0.86), Color(red: 0.52, green: 0.40, blue: 0.86)])
         case let .editingCode(fileName):
             let text = (fileName?.isEmpty == false) ? "编写 \(fileName!)" : "编写代码中"
-            return (text, true, [Color(red: 0.14, green: 0.68, blue: 0.52), Color(red: 0.50, green: 0.40, blue: 0.86)])
+            return (text, true, baseTint ?? [Color(red: 0.14, green: 0.68, blue: 0.52), Color(red: 0.50, green: 0.40, blue: 0.86)])
         case .runningCommand:
-            return ("运行终端命令", false, [Color(red: 0.88, green: 0.54, blue: 0.16), Color(red: 0.86, green: 0.36, blue: 0.30)])
+            return (hasError ? "命令异常" : "运行终端命令", workMode == .boost, baseTint ?? [Color(red: 0.88, green: 0.54, blue: 0.16), Color(red: 0.86, green: 0.36, blue: 0.30)])
         case let .researching(toolName):
-            return (toolName, false, [Color(red: 0.16, green: 0.62, blue: 0.82), Color(red: 0.46, green: 0.42, blue: 0.86)])
+            return (toolName, workMode == .boost, baseTint ?? [Color(red: 0.16, green: 0.62, blue: 0.82), Color(red: 0.46, green: 0.42, blue: 0.86)])
         case let .backgroundTask(label):
-            return ("后台 · \(label)", false, [Color(red: 0.86, green: 0.56, blue: 0.14), Color(red: 0.16, green: 0.64, blue: 0.82)])
+            let prefix = (workMode == .swarm) ? "" : "后台 · "
+            return ("\(prefix)\(label)", workMode == .boost, baseTint ?? [Color(red: 0.86, green: 0.56, blue: 0.14), Color(red: 0.16, green: 0.64, blue: 0.82)])
         }
     }
 
@@ -560,165 +674,455 @@ public struct TypingSpritePetView: View {
         case .browserAmber: return Color(red: 0.86, green: 0.54, blue: 0.14)
         case .creativePink: return Color(red: 0.82, green: 0.34, blue: 0.70)
         case .generalViolet: return Color(red: 0.49, green: 0.41, blue: 0.88)
+        case .swarmGold: return Color(red: 0.88, green: 0.58, blue: 0.10)
+        case .urgentCoral: return Color(red: 0.88, green: 0.32, blue: 0.34)
         }
     }
 
-    private func opticalAntigravityTelemetryCard(
+    private func sessionDotColor(for session: AntigravitySessionSnapshot) -> Color {
+        if session.hasActiveError() {
+            return Color(red: 0.90, green: 0.32, blue: 0.32)
+        }
+        if session.isAwaitingUser {
+            return Color(red: 0.86, green: 0.40, blue: 0.66)
+        }
+        if case .awaitingUser = session.phase {
+            return Color(red: 0.86, green: 0.40, blue: 0.66)
+        }
+        if let tint = modeTintPair(for: session.workMode)?.first {
+            return tint
+        }
+        return descriptor(for: session.phase, workMode: session.workMode).tint.first ?? accent
+    }
+
+    private func workerStatusColor(_ status: SwarmWorkerStatus) -> Color {
+        switch status {
+        case .working: return Color(red: 0.14, green: 0.72, blue: 0.46)
+        case .background: return Color(red: 0.14, green: 0.64, blue: 0.84)
+        case .waiting: return Color(red: 0.62, green: 0.58, blue: 0.76)
+        case .stalled: return Color(red: 0.90, green: 0.54, blue: 0.14)
+        case .alert: return Color(red: 0.90, green: 0.28, blue: 0.30)
+        }
+    }
+
+    private func boardKindColor(_ kind: SwarmBoardEventKind) -> Color {
+        switch kind {
+        case .urgent: return Color(red: 0.90, green: 0.28, blue: 0.30)
+        case .breakthrough: return Color(red: 0.88, green: 0.58, blue: 0.10)
+        case .handoff: return Color(red: 0.44, green: 0.40, blue: 0.84)
+        }
+    }
+
+    internal func opticalAntigravityTelemetryCard(
         session: AntigravitySessionSnapshot,
-        totalSessions: Int,
-        currentIndex: Int
+        orderedSessions: [AntigravitySessionSnapshot],
+        currentIndex: Int,
+        expanded: Bool = false
     ) -> some View {
-        let info = descriptor(for: session.phase)
+        let totalSessions = orderedSessions.count
+        let hasErr = session.hasActiveError() || session.hasUrgentSwarmBoard()
+        let info = descriptor(for: session.phase, workMode: session.workMode, hasError: hasErr)
         let phaseAccent = info.tint.first ?? accent
+        let now = Date()
+
+        if !expanded {
+            return AnyView(
+                minimalistHealthPill(
+                    session: session,
+                    totalSessions: totalSessions,
+                    hasErr: hasErr,
+                    info: info,
+                    phaseAccent: phaseAccent
+                )
+            )
+        }
+
+        // Expanded Hover / Option-Peek Swarm & Multi-Session Radar Card!
         let goalText = session.primaryGoalText
-        let activeSubagent: SubagentActivityDetail? = session.subagents.isEmpty
-            ? nil
-            : session.subagents[state.subagentTickerIndex % session.subagents.count]
-        let isRichCard = (goalText != nil) || (activeSubagent != nil) || (totalSessions > 1)
-        let cornerRadius: CGFloat = isRichCard ? 13 : 15
+        let stepProgress = session.stepProgress
+        let recentBoard = Array(session.swarmBoardRecent.prefix(2))
+        let maxVisibleWorkers = recentBoard.isEmpty ? 4 : 3
+        let visibleWorkers = Array(session.subagents.prefix(maxVisibleWorkers))
+        let extraWorkers = max(0, session.swarmTotalAliveCount - visibleWorkers.count)
 
-        return ZStack(alignment: .leading) {
-            VStack(alignment: .leading, spacing: 4.5) {
-            // Row 1: Waveform + Workspace Tag + Live Status + Multi-Workspace Carousel Indicator
-            HStack(spacing: 5.5) {
-                FluidPulseBarsView(isHighTempo: info.isHighTempo, tintPair: info.tint)
+        return AnyView(
+            VStack(alignment: .leading, spacing: 4.0) {
+                // Row 0: Multi-Session Constellation Switcher (when >= 2 concurrent sessions)
+                if totalSessions > 1 {
+                    let visibleSessions = Array(orderedSessions.prefix(3))
+                    HStack(spacing: 3.5) {
+                        ForEach(visibleSessions) { item in
+                            let isSelected = (item.id == session.id)
+                            let dotCol = sessionDotColor(for: item)
+                            let shortName = item.workspace.flatMap { $0.isEmpty ? nil : $0 } ?? "会话"
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.24)) {
+                                    state.selectSessionInCarousel(id: item.id)
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    if item.hasActiveError() || item.hasUrgentSwarmBoard() {
+                                        Image(systemName: "exclamationmark.circle.fill")
+                                            .font(.system(size: 7.5, weight: .bold))
+                                            .foregroundStyle(dotCol)
+                                    } else if item.workMode != .normal {
+                                        Image(systemName: item.workMode.symbolName)
+                                            .font(.system(size: 7.2, weight: .bold))
+                                            .foregroundStyle(dotCol)
+                                    } else {
+                                        Circle()
+                                            .fill(dotCol)
+                                            .frame(width: 4.5, height: 4.5)
+                                    }
 
-                if let ws = session.workspace, !ws.isEmpty {
-                    Text(ws)
-                        .font(.system(size: 9.2, weight: .bold, design: .rounded))
+                                    Text(shortName)
+                                        .font(.system(size: 8.4, weight: isSelected ? .bold : .medium, design: .rounded))
+                                        .foregroundStyle(isSelected ? inkColor : inkColor.opacity(0.60))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isSelected ? Color.white.opacity(0.95) : accent.opacity(0.06))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(isSelected ? dotCol.opacity(0.45) : Color.clear, lineWidth: 0.7)
+                                )
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if totalSessions > 3 {
+                            Text("+\(totalSessions - 3)")
+                                .font(.system(size: 7.8, weight: .bold, design: .monospaced))
+                                .foregroundStyle(inkColor.opacity(0.55))
+                        }
+                        Spacer(minLength: 2)
+                        Text("\(currentIndex + 1)/\(totalSessions)")
+                            .font(.system(size: 8.0, weight: .bold, design: .monospaced))
+                            .foregroundStyle(inkColor.opacity(0.48))
+                    }
+
+                    Rectangle()
+                        .fill(Color(red: 0.56, green: 0.48, blue: 0.80).opacity(0.13))
+                        .frame(height: 0.6)
+                }
+
+                // Row 1: Header (Mode Badge + Status / Swarm Live Ratio)
+                HStack(spacing: 5) {
+                    FluidPulseBarsView(isHighTempo: info.isHighTempo, tintPair: info.tint)
+
+                    if let modeBadge = session.workMode.shortBadge {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: session.workMode.symbolName)
+                                .font(.system(size: 7.6, weight: .bold))
+                            Text(modeBadge)
+                                .font(.system(size: 8.6, weight: .bold, design: .rounded))
+                        }
                         .foregroundStyle(phaseAccent)
                         .padding(.horizontal, 5.5)
                         .padding(.vertical, 1.5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(phaseAccent.opacity(0.11))
-                        )
+                        .background(Capsule(style: .continuous).fill(phaseAccent.opacity(0.13)))
+                    } else if let ws = session.workspace, !ws.isEmpty {
+                        Text(ws)
+                            .font(.system(size: 8.8, weight: .bold, design: .rounded))
+                            .foregroundStyle(phaseAccent)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule(style: .continuous).fill(phaseAccent.opacity(0.10)))
+                    }
+
+                    Text(session.workMode == .swarm ? (session.swarmTitle ?? info.status) : info.status)
+                        .font(.system(size: 9.8, weight: .semibold, design: .rounded))
+                        .foregroundStyle(inkColor)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 2)
+
+                    if session.workMode == .swarm && session.swarmTotalAliveCount > 0 {
+                        let active = session.swarmWorkingCount
+                        let total = session.swarmTotalAliveCount
+                        Text(active > 0 ? "\(active)/\(total) 跑" : "\(total) 待命")
+                            .font(.system(size: 8.2, weight: .bold, design: .rounded))
+                            .foregroundStyle(active > 0 ? Color(red: 0.14, green: 0.68, blue: 0.44) : inkColor.opacity(0.55))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(
+                                    (active > 0 ? Color(red: 0.14, green: 0.72, blue: 0.46) : inkColor).opacity(0.10)
+                                )
+                            )
+                    } else if hasErr {
+                        Text("异常")
+                            .font(.system(size: 8.0, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color(red: 0.88, green: 0.30, blue: 0.32))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color(red: 0.90, green: 0.32, blue: 0.32).opacity(0.12)))
+                    }
+                }
+
+                // Row 2: Live Plan Goal Line or Step Progress Bar
+                if let stepProgress, stepProgress.total > 0 {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 4) {
+                            Text(stepProgress.badgeText)
+                                .font(.system(size: 8.2, weight: .bold, design: .monospaced))
+                                .foregroundStyle(phaseAccent)
+                            Text(stepProgress.currentTitle ?? goalText ?? "执行计划中")
+                                .font(.system(size: 9.0, weight: .medium, design: .rounded))
+                                .foregroundStyle(inkColor.opacity(0.76))
+                                .lineLimit(1)
+                        }
+                        GeometryReader { barGeo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(phaseAccent.opacity(0.14))
+                                Capsule()
+                                    .fill(LinearGradient(colors: info.tint, startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(6.0, barGeo.size.width * CGFloat(stepProgress.fraction)))
+                            }
+                        }
+                        .frame(height: 2.5)
+                    }
+                } else if let goalText, !goalText.isEmpty, goalText != session.swarmTitle {
+                    Text(goalText)
+                        .font(.system(size: 8.8, weight: .medium, design: .rounded))
+                        .foregroundStyle(inkColor.opacity(0.70))
+                        .lineLimit(1)
+                }
+
+                // Row 3: Live Worker Matrix (Real Status + Real Task/Board Activity!)
+                if !visibleWorkers.isEmpty {
+                    Rectangle()
+                        .fill(Color(red: 0.56, green: 0.48, blue: 0.80).opacity(0.12))
+                        .frame(height: 0.6)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(visibleWorkers) { w in
+                            HStack(spacing: 4.5) {
+                                Circle()
+                                    .fill(workerStatusColor(w.status))
+                                    .frame(width: 5.2, height: 5.2)
+
+                                Text(w.role)
+                                    .font(.system(size: 8.6, weight: .bold, design: .rounded))
+                                    .foregroundStyle(wispAccentColor(w.kind))
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+
+                                if let task = w.goal, !task.isEmpty, task != w.status.shortLabel {
+                                    Text(task)
+                                        .font(.system(size: 8.4, weight: .regular, design: .rounded))
+                                        .foregroundStyle(inkColor.opacity(0.68))
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 2)
+
+                                Text(w.status.shortLabel)
+                                    .font(.system(size: 7.6, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(workerStatusColor(w.status))
+                                    .lineLimit(1)
+                            }
+                        }
+                        if extraWorkers > 0 {
+                            Text("还有 \(extraWorkers) 位星灵 · 点菜单栏看完整雷达")
+                                .font(.system(size: 7.8, weight: .medium, design: .rounded))
+                                .foregroundStyle(inkColor.opacity(0.48))
+                        }
+                    }
+                }
+
+                // Row 4: Live `board.jsonl` Recent Highlights (Latest 2 posts)
+                if !recentBoard.isEmpty {
+                    Rectangle()
+                        .fill(Color(red: 0.56, green: 0.48, blue: 0.80).opacity(0.12))
+                        .frame(height: 0.6)
+
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        ForEach(recentBoard) { post in
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(boardKindColor(post.kind))
+                                    .frame(width: 4.5, height: 4.5)
+                                Text(post.agent)
+                                    .font(.system(size: 8.2, weight: .bold, design: .rounded))
+                                    .foregroundStyle(inkColor.opacity(0.84))
+                                    .lineLimit(1)
+                                Text(post.summary)
+                                    .font(.system(size: 8.2, weight: .regular, design: .rounded))
+                                    .foregroundStyle(inkColor.opacity(0.66))
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                let rel = post.relativeTimeLabel(now: now)
+                                if !rel.isEmpty {
+                                    Text(rel)
+                                        .font(.system(size: 7.4, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(inkColor.opacity(0.45))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7.5)
+            .frame(maxWidth: 256, alignment: .leading)
+            .background(porcelainCardBackground(cornerRadius: 13, phaseAccent: phaseAccent, hasErr: hasErr, isElevatedMode: session.workMode != .normal))
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .onTapGesture { handleCardTap(session: session, totalSessions: totalSessions) }
+        )
+    }
+
+    /// A session that needs the user (or is the only one) opens Antigravity; otherwise the tap cycles sessions.
+    private func handleCardTap(session: AntigravitySessionSnapshot, totalSessions: Int) {
+        if session.isAwaitingUser || session.hasActiveError() || totalSessions <= 1 {
+            DropPayloadAnalyzer.activateAntigravityApp()
+        } else {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                state.advanceSessionCarousel(manual: true)
+            }
+        }
+    }
+
+    /// Ultra-clean resting single-row Health Pill: shows unmistakable Swarm worker health dots or crisp single-line mode/phase with zero text noise!
+    private func minimalistHealthPill(
+        session: AntigravitySessionSnapshot,
+        totalSessions: Int,
+        hasErr: Bool,
+        info: (status: String, isHighTempo: Bool, tint: [Color]),
+        phaseAccent: Color
+    ) -> some View {
+        HStack(spacing: 5.5) {
+            FluidPulseBarsView(isHighTempo: info.isHighTempo, tintPair: info.tint)
+
+            if session.workMode == .swarm {
+                let working = session.swarmWorkingCount
+                let alerts = session.swarmAlertCount
+                let total = max(session.swarmTotalAliveCount, session.subagents.count)
+
+                HStack(spacing: 2.5) {
+                    Image(systemName: hasErr || alerts > 0 ? "exclamationmark.triangle.fill" : "hexagon.fill")
+                        .font(.system(size: 7.8, weight: .bold))
+                    Text(hasErr || alerts > 0 ? "告警" : "蜂群")
+                        .font(.system(size: 9.0, weight: .bold, design: .rounded))
+                }
+                .foregroundStyle(hasErr || alerts > 0 ? Color(red: 0.88, green: 0.28, blue: 0.30) : phaseAccent)
+                .lineLimit(1)
+
+                // Live Worker Health Dot Matrix (vivid green=working, cyan=background, muted=waiting, coral=alert)
+                if !session.subagents.isEmpty {
+                    HStack(spacing: 3.0) {
+                        ForEach(Array(session.subagents.prefix(6))) { worker in
+                            Circle()
+                                .fill(workerStatusColor(worker.status))
+                                .frame(width: 5.6, height: 5.6)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 0.6)
+                                )
+                        }
+                    }
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(phaseAccent.opacity(0.08)))
+                }
+
+                if total > 0 {
+                    Text(working > 0 ? "\(working)/\(total)" : "待命")
+                        .font(.system(size: 8.8, weight: .bold, design: .monospaced))
+                        .foregroundStyle(working > 0 ? inkColor.opacity(0.85) : inkColor.opacity(0.55))
+                        .lineLimit(1)
+                }
+            } else {
+                if let modeBadge = session.workMode.shortBadge {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: session.workMode.symbolName)
+                            .font(.system(size: 7.8, weight: .bold))
+                        Text(modeBadge)
+                            .font(.system(size: 8.8, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(phaseAccent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule(style: .continuous).fill(phaseAccent.opacity(0.13)))
+                    .lineLimit(1)
+                } else if let ws = session.workspace, !ws.isEmpty {
+                    Text(ws)
+                        .font(.system(size: 8.8, weight: .bold, design: .rounded))
+                        .foregroundStyle(phaseAccent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule(style: .continuous).fill(phaseAccent.opacity(0.10)))
                         .lineLimit(1)
                 }
 
                 Text(info.status)
-                    .font(.system(size: 10.2, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9.8, weight: .semibold, design: .rounded))
                     .foregroundStyle(inkColor)
                     .lineLimit(1)
 
-                if totalSessions > 1 {
-                    Spacer(minLength: 4)
-                    HStack(spacing: 3) {
-                        ForEach(0..<min(totalSessions, 4), id: \.self) { i in
-                            let isCurrent = (i == currentIndex % min(totalSessions, 4))
-                            Capsule()
-                                .fill(isCurrent ? accent : Color.black.opacity(0.16))
-                                .frame(width: isCurrent ? 8 : 3.5, height: 3.5)
-                        }
-                        Text("\(currentIndex + 1)/\(totalSessions)")
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(inkColor.opacity(0.56))
-                            .padding(.leading, 1)
-                    }
+                if let step = session.stepProgress, step.total > 0 {
+                    Text(step.badgeText)
+                        .font(.system(size: 8.4, weight: .bold, design: .monospaced))
+                        .foregroundStyle(phaseAccent)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(phaseAccent.opacity(0.10)))
                 }
             }
 
-            // Row 2: Current Work Goal (`lastUserInput` / `update_focus`)
-            if let goalText, !goalText.isEmpty {
-                Rectangle()
-                    .fill(Color(red: 0.56, green: 0.48, blue: 0.80).opacity(0.14))
-                    .frame(height: 0.6)
-
-                HStack(spacing: 4.5) {
-                    Image(systemName: "scope")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(phaseAccent.opacity(0.88))
-
-                    Text(goalText)
-                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(inkColor.opacity(0.76))
-                        .lineLimit(1)
-                }
+            if totalSessions > 1 {
+                Text("+\(totalSessions - 1)")
+                    .font(.system(size: 8.0, weight: .bold, design: .monospaced))
+                    .foregroundStyle(inkColor.opacity(0.62))
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1.2)
+                    .background(Capsule().fill(Color.black.opacity(0.055)))
             }
-
-            // Row 3: Active Subagent Role & Goal Strip
-            if let sub = activeSubagent {
-                HStack(spacing: 4.5) {
-                    Circle()
-                        .fill(wispAccentColor(sub.kind))
-                        .frame(width: 5.5, height: 5.5)
-
-                    Text(sub.role)
-                        .font(.system(size: 9.0, weight: .bold, design: .rounded))
-                        .foregroundStyle(wispAccentColor(sub.kind))
-                        .lineLimit(1)
-
-                    if let subGoal = sub.goal, !subGoal.isEmpty {
-                        Text("·")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(inkColor.opacity(0.32))
-                        Text(subGoal)
-                            .font(.system(size: 9.0, weight: .medium, design: .rounded))
-                            .foregroundStyle(inkColor.opacity(0.72))
-                            .lineLimit(1)
-                    }
-
-                    if session.subagents.count > 1 {
-                        Spacer(minLength: 2)
-                        Text("+\(session.subagents.count - 1)")
-                            .font(.system(size: 8.2, weight: .bold, design: .monospaced))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 0.5)
-                            .background(Capsule().fill(accent.opacity(0.11)))
-                    }
-                }
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(accent.opacity(0.065))
-                )
-            }
-            }
-            .id("\(session.id)-\(activeSubagent?.id ?? "none")")
-            .transition(.microHeadFloat(enterY: 3, exitY: -3, enterScale: 1.0))
         }
-        .padding(.horizontal, 10.5)
-        .padding(.vertical, isRichCard ? 7 : 5.5)
-        .frame(maxWidth: 234, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 1.00, green: 0.996, blue: 1.00).opacity(0.96),
-                            Color(red: 0.968, green: 0.958, blue: 0.996).opacity(0.94)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+        .padding(.horizontal, 9.5)
+        .padding(.vertical, 5.0)
+        .background(porcelainCardBackground(cornerRadius: 14, phaseAccent: phaseAccent, hasErr: hasErr, isElevatedMode: session.workMode != .normal))
+        .contentShape(Capsule())
+        .onTapGesture { handleCardTap(session: session, totalSessions: totalSessions) }
+        .help("悬停查看详情；待确认或中断时点击回到 Antigravity（穿透模式下按住 ⌥）")
+    }
+
+    private func porcelainCardBackground(
+        cornerRadius: CGFloat,
+        phaseAccent: Color,
+        hasErr: Bool,
+        isElevatedMode: Bool
+    ) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 1.00, green: 0.996, blue: 1.00).opacity(0.96),
+                        Color(red: 0.968, green: 0.958, blue: 0.996).opacity(0.94)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.96),
+                                phaseAccent.opacity(hasErr ? 0.54 : (isElevatedMode ? 0.44 : 0.30))
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: hasErr ? 1.05 : 0.85
                     )
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.96),
-                            Color(red: 0.66, green: 0.58, blue: 0.88).opacity(0.30)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
-        )
-        .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.09), radius: 4.5, y: 1.5)
-        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .onTapGesture {
-            if totalSessions > 1 || session.subagents.count > 1 {
-                withAnimation(.easeInOut(duration: 0.32)) {
-                    state.advanceSessionCarousel(manual: true)
-                }
-            }
-        }
-        .help(totalSessions > 1 ? "点击立即切换工作区（每 15 秒静默轮播，悬停暂停）" : "Antigravity 实时工作状态")
+            )
+            .shadow(color: Color(red: 0.24, green: 0.16, blue: 0.44).opacity(0.10), radius: 4.5, y: 1.5)
     }
 
     private func porcelainSpeechCloud(text: String) -> some View {
@@ -872,7 +1276,7 @@ public struct TypingSpritePetView: View {
     @ViewBuilder
     private var overlayLayer: some View {
         if hasActiveParticles {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 drawOverlayContent(now: timeline.date)
             }
         } else {

@@ -42,12 +42,12 @@ final class GemimiPetTests: XCTestCase {
         XCTAssertEqual(state.currentMood, .hiss)
         XCTAssertEqual(state.activeExpression, .pout)
 
-        // 2. Clear override -> Antigravity research shows `.curiousFocus`
+        // 2. Clear override -> long Antigravity work rests on the everyday face
         state.moodOverrideUntil = nil
         state.setAntigravityActivity(.researching(label: "查阅代码"), ttl: 10)
-        XCTAssertEqual(state.activeExpression, .curiousFocus)
+        XCTAssertEqual(state.activeExpression, .neutral)
 
-        // 3. Clear Antigravity -> Typing combo escalates `.neutral` -> `.curiousFocus` -> `.starryAwe`
+        // 3. Clear Antigravity -> Typing combo escalates `.neutral` -> `.gentleSmile`
         state.clearAllAntigravitySessions()
         var noonComps = DateComponents()
         noonComps.year = 2026; noonComps.month = 12; noonComps.day = 7; noonComps.hour = 14
@@ -60,13 +60,13 @@ final class GemimiPetTests: XCTestCase {
             brain.handleKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: noon.addingTimeInterval(Double(i) * 0.1))
         }
         state.refreshBaselineExpression(now: noon.addingTimeInterval(1.5))
-        XCTAssertEqual(state.activeExpression, .curiousFocus)
+        XCTAssertEqual(state.activeExpression, .neutral)
 
         for i in 15..<42 {
             brain.handleKeyImpact(KeyZoneImpact.fromHIDUsage(0x04), now: noon.addingTimeInterval(Double(i) * 0.1))
         }
         state.refreshBaselineExpression(now: noon.addingTimeInterval(4.2))
-        XCTAssertEqual(state.activeExpression, .starryAwe)
+        XCTAssertEqual(state.activeExpression, .gentleSmile)
 
         // 4. Resting mood maps cleanly to serene closed-eye `.cozyPeace` while baseline idle stays bright `.neutral`
         state.typingCombo = 0
