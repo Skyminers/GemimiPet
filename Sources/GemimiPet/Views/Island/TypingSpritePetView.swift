@@ -401,6 +401,9 @@ public struct TypingSpritePetView: View {
                 Button(state.save.attentionNotificationsEnabled ? "✓ 待确认 / 中断时发系统通知" : "待确认 / 中断时发系统通知") {
                     state.toggleAttentionNotifications()
                 }
+                Button(state.save.quietInFullScreen ? "✓ 全屏时保持安静，结束后汇总" : "全屏时保持安静，结束后汇总") {
+                    state.toggleQuietInFullScreen()
+                }
                 Button("打开控制面板...") {
                     onOpenPopover()
                 }
@@ -505,6 +508,15 @@ public struct TypingSpritePetView: View {
                     .padding(.bottom, 4)
                     .transition(.microHeadFloat(enterY: 6, exitY: -4, enterScale: 0.95))
                     .allowsHitTesting(false)
+                } else if let recap = state.awayRecap {
+                    AwayRecapCard(recap: recap, onOpen: { item in
+                        state.selectSessionInCarousel(id: item.sessionID)
+                        state.awayRecap = nil
+                        DropPayloadAnalyzer.activateAntigravityApp()
+                    }, onDismiss: { state.awayRecap = nil })
+                    .padding(.bottom, 6)
+                    .zIndex(18)
+                    .transition(.microHeadFloat(enterY: 8, exitY: -5, enterScale: 0.95))
                 } else if let bubble = state.speechBubble {
                     porcelainSpeechCloud(text: bubble)
                         .padding(.bottom, 2)
@@ -598,6 +610,7 @@ public struct TypingSpritePetView: View {
         }
         .animation(.easeOut(duration: 0.24), value: state.speechBubble)
         .animation(.easeOut(duration: 0.26), value: state.pendingDropOffer)
+        .animation(.easeOut(duration: 0.26), value: state.awayRecap)
         .animation(.easeOut(duration: 0.26), value: state.agyActivity)
         .animation(.easeOut(duration: 0.26), value: state.activeWorkMode)
         .animation(.easeInOut(duration: 0.36), value: state.focusedSessionID)
@@ -834,9 +847,10 @@ public struct TypingSpritePetView: View {
                             .background(Capsule(style: .continuous).fill(phaseAccent.opacity(0.10)))
                     }
 
-                    Text(session.workMode == .swarm ? (session.swarmTitle ?? info.status) : info.status)
+                    let concern = state.sessionConcerns[session.id]
+                    Text(concern ?? (session.workMode == .swarm ? session.swarmTitle : nil) ?? info.status)
                         .font(.system(size: 9.8, weight: .semibold, design: .rounded))
-                        .foregroundStyle(inkColor)
+                        .foregroundStyle(concern == nil ? inkColor : AwayRecap.Kind.stalled.color)
                         .lineLimit(1)
 
                     Spacer(minLength: 2)
@@ -1059,9 +1073,10 @@ public struct TypingSpritePetView: View {
                         .lineLimit(1)
                 }
 
-                Text(info.status)
+                let concern = state.sessionConcerns[session.id]
+                Text(concern ?? info.status)
                     .font(.system(size: 9.8, weight: .semibold, design: .rounded))
-                    .foregroundStyle(inkColor)
+                    .foregroundStyle(concern == nil ? inkColor : AwayRecap.Kind.stalled.color)
                     .lineLimit(1)
 
                 if let step = session.stepProgress, step.total > 0 {

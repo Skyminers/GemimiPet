@@ -83,6 +83,9 @@ extension AntigravityBridgeService {
                 if rowIsStale && now.timeIntervalSince(stoppedAt) < 30.0 { continue }
             }
             liveRootIDs.insert(rootID)
+            if let latest = ([rootRow.lastModified] + children.map(\.lastModified)).compactMap({ $0 }).max() {
+                state.journal.noteProgress(sessionID: rootID, at: min(latest, now))
+            }
             // A pending question stays on screen until a hook event resolves it, however long the user takes.
             let isAwaiting = (existing?.isAwaitingUser == true)
             let wasAlreadyActive = (existing != nil)
@@ -273,7 +276,7 @@ extension AntigravityBridgeService {
                 if !emittedBoardBroadcast,
                    let prevWorking, prevWorking > 0, workingCount == 0, totalAlive > 0 {
                     state.live2dBridge.triggerEarFlutter(.right)
-                    state.say("✦ 蜂群 \(totalAlive) 位星灵已全员待命，等你指示下一步喵~", mood: .happy, expression: .gentleSmile, duration: 4.2)
+                    state.announce("✦ 蜂群 \(totalAlive) 位星灵已全员待命，等你指示下一步喵~", mood: .happy, expression: .gentleSmile, duration: 4.2)
                 }
 
                 if !wasAlreadyActive {
@@ -384,13 +387,13 @@ extension AntigravityBridgeService {
             state.live2dBridge.triggerHoloAlertGlitch(duration: 2.2)
             state.live2dBridge.flashEarPosture(.airplaneBack, duration: 3.6, flickAfter: true)
             state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
-            state.say("⚠️ \(chosen.agent): \(chosen.summary)", mood: .cpuOverheat, duration: 5.5)
+            state.announce("⚠️ \(chosen.agent): \(chosen.summary)", mood: .cpuOverheat, duration: 5.5)
             lastRoutineBoardBubbleAtBySession[sessionID] = now
             return true
         case .breakthrough:
             state.live2dBridge.triggerHoloSuccessSweep(duration: 1.8)
             state.live2dBridge.triggerEarFlutter(.both)
-            state.say("✨ \(chosen.agent): \(chosen.summary)", mood: .proud, duration: 5.0)
+            state.announce("✨ \(chosen.agent): \(chosen.summary)", mood: .proud, duration: 5.0)
             lastRoutineBoardBubbleAtBySession[sessionID] = now
             return true
         case .handoff:
@@ -398,7 +401,7 @@ extension AntigravityBridgeService {
             guard now.timeIntervalSince(lastRoutine) >= 18.0 else { return false }
             lastRoutineBoardBubbleAtBySession[sessionID] = now
             state.live2dBridge.triggerEarFlutter(.left)
-            state.say("💬 \(chosen.agent): \(chosen.summary)", mood: .happy, expression: .curiousFocus, duration: 3.8)
+            state.announce("💬 \(chosen.agent): \(chosen.summary)", mood: .happy, expression: .curiousFocus, duration: 3.8)
             return true
         }
     }

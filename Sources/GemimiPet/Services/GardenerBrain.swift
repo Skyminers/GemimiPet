@@ -338,7 +338,7 @@ public final class GardenerBrain {
                Double.random(in: 0...1) < 0.50,
                let line = candidates.randomElement() {
                 lastAIMumbleAt = now
-                state.say(line, mood: nil, duration: 2.8)
+                state.announce(line, mood: nil, duration: 2.8)
             }
             return delayAfter
         }
@@ -749,9 +749,9 @@ public final class GardenerBrain {
 
         let tag = workspace.map { "[\($0)] " } ?? ""
         if newlyEnteredSwarm {
-            state.say("✦ \(tag)蜂群编队已集结（\(workerCount) 节点），全员并行推进中喵~", mood: .happy, expression: .gentleSmile, duration: 3.8)
+            state.announce("✦ \(tag)蜂群编队已集结（\(workerCount) 节点），全员并行推进中喵~", mood: .happy, expression: .gentleSmile, duration: 3.8)
         } else {
-            state.say("✦ \(tag)蜂群扩容至 \(workerCount) 个协同节点喵~", mood: .happy, expression: .gentleSmile, duration: 3.0)
+            state.announce("✦ \(tag)蜂群扩容至 \(workerCount) 个协同节点喵~", mood: .happy, expression: .gentleSmile, duration: 3.0)
         }
         syncAIChoreographyLoop(initialDelay: 1.25)
     }
@@ -813,7 +813,7 @@ public final class GardenerBrain {
         }
 
         let tag = workspace.map { "[\($0)] " } ?? ""
-        state.say("✦ \(tag)后台任务「\(shortLabel)」已起飞，我帮你乖乖盯着喵~", mood: .happy, duration: 3.6)
+        state.announce("✦ \(tag)后台任务「\(shortLabel)」已起飞，我帮你乖乖盯着喵~", mood: .happy, duration: 3.6)
         syncAIChoreographyLoop(initialDelay: 1.55)
     }
 

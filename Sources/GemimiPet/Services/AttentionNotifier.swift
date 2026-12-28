@@ -5,6 +5,10 @@ import UserNotifications
 public enum AttentionEvent: Equatable {
     case awaitingUser(prompt: String?)
     case failed
+    /// Foreground work that has gone silent.
+    case stalled(minutes: Int)
+    /// The same terminal command keeps failing.
+    case repeatedFailure(count: Int)
 }
 
 /// Posts a macOS notification when a session needs the user; clicking it brings Antigravity to the front.
@@ -24,7 +28,11 @@ public final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate
 
     /// Stays quiet when switched off or when the user is already looking at Antigravity.
     nonisolated static func shouldNotify(enabled: Bool, frontmostBundleID: String?) -> Bool {
-        enabled && !(frontmostBundleID ?? "").lowercased().contains("antigravity")
+        enabled && !isAntigravity(frontmostBundleID)
+    }
+
+    nonisolated static func isAntigravity(_ bundleID: String?) -> Bool {
+        (bundleID ?? "").lowercased().contains("antigravity")
     }
 
     nonisolated static func message(for event: AttentionEvent, workspace: String?) -> (title: String, body: String) {
@@ -32,6 +40,8 @@ public final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate
         switch event {
         case let .awaitingUser(prompt): return ("\(place) 等你确认", prompt ?? "点击回到 Antigravity")
         case .failed: return ("\(place) 异常中断", "点击回到 Antigravity 查看")
+        case let .stalled(minutes): return ("\(place) 可能卡住了", "已经 \(minutes) 分钟没有新进展")
+        case let .repeatedFailure(count): return ("\(place) 可能卡住了", "同一命令已失败 \(count) 次")
         }
     }
 

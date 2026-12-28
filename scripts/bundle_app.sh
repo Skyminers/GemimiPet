@@ -82,7 +82,8 @@ EOF
 
 xattr -cr "${BUNDLE_DIR}" 2>/dev/null || true
 SIGN_ARGS=(--force --deep --sign "${CODESIGN_IDENTITY}")
-if [[ "${CODESIGN_IDENTITY}" != "-" ]]; then
+# Hardened runtime and a timestamp only matter for notarized distribution.
+if [[ "${CODESIGN_IDENTITY}" == "Developer ID"* ]]; then
     SIGN_ARGS+=(--options runtime --timestamp)
 fi
 codesign "${SIGN_ARGS[@]}" "${BUNDLE_DIR}"

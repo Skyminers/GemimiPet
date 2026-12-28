@@ -433,8 +433,7 @@ public struct Live2DPetMetalView: NSViewRepresentable {
             self.tailVertsBuffer.reserveCapacity((Self.tailSegments + 1) * 2)
             super.init()
             if let dev {
-                buildPipelines(device: dev)
-                loadAllSpriteTextures(device: dev)
+                loadSharedResources(device: dev)
             }
         }
 

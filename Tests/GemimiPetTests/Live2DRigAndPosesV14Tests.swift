@@ -121,11 +121,17 @@ final class Live2DRigAndPosesV14Tests: XCTestCase {
         XCTAssertFalse(FacialExpression.neutral.morphsDirectly(to: .curiousFocus))
     }
 
-    func testAll121FacialExpressionPairsConvergeSmoothlyWithZeroOverlap() {
+    // Every expression pair, split by starting face so the parts can run in parallel.
+    func testExpressionPairsConvergePart1() { checkExpressionPairs(part: 0) }
+    func testExpressionPairsConvergePart2() { checkExpressionPairs(part: 1) }
+    func testExpressionPairsConvergePart3() { checkExpressionPairs(part: 2) }
+    func testExpressionPairsConvergePart4() { checkExpressionPairs(part: 3) }
+
+    private func checkExpressionPairs(part: Int) {
         let allFaces = FacialExpression.allCases
         let dt: Float = 1.0 / 60.0
 
-        for fromFace in allFaces {
+        for (index, fromFace) in allFaces.enumerated() where index % 4 == part {
             for toFace in allFaces {
                 let coord = Live2DPetMetalView.Coordinator()
                 coord.baseMoodPose = (fromFace == .pout) ? .pout : .idle

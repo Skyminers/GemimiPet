@@ -11,6 +11,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var mediaGrooveDetector: SystemMediaGrooveDetector!
     private var islandController: DesktopIslandController!
     private var attentionNotifier: AttentionNotifier!
+    private var sessionWatch: SessionWatch!
 
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
@@ -34,11 +35,17 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
 
         let notifier = AttentionNotifier(state: gameState)
         self.attentionNotifier = notifier
-        bridgeService.onAttentionChanged = { [weak notifier] sessionID, workspace, event in
-            if let event {
-                notifier?.post(event, sessionID: sessionID, workspace: workspace)
-            } else {
-                notifier?.clear(sessionID: sessionID)
+        let watch = SessionWatch(state: gameState)
+        self.sessionWatch = watch
+        watch.onNotify = { [weak notifier] event, sessionID, workspace in
+            notifier?.post(event, sessionID: sessionID, workspace: workspace)
+        }
+        watch.onRecovered = { [weak notifier] sessionID in notifier?.clear(sessionID: sessionID) }
+        bridgeService.onAttentionChanged = { [weak notifier, weak watch] sessionID, workspace, event in
+            switch event {
+            case .failed: watch?.sessionFailed(sessionID: sessionID, workspace: workspace)
+            case nil: notifier?.clear(sessionID: sessionID)
+            default: break // Waiting starts with her face; `SessionWatch` escalates if it goes unanswered.
             }
         }
 
@@ -62,9 +69,11 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             if mode.allowsAntigravity {
                 _ = AntigravityBridgeService.ensureGlobalPluginUpToDate()
                 self.agyBridge.start()
+                self.sessionWatch.start()
             } else {
                 self.brain.stopAIChoreographyLoop()
                 self.agyBridge.stop()
+                self.sessionWatch.stop()
             }
             if mode.allowsUserKeyboard {
                 self.typingMonitor.start()
@@ -95,6 +104,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         }
         if gameState.save.inputMode.allowsAntigravity {
             bridgeService.start()
+            watch.start()
         }
 
         gameState.say("我在桌角乖乖陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
@@ -103,8 +113,10 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         mediaGrooveDetector?.stop()
         agyBridge?.stop()
+        sessionWatch?.stop()
         typingMonitor?.stop()
         brain?.stop()
+        state?.journal.closeAll()
         state?.persistSave()
     }
 
@@ -242,6 +254,9 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             let notifyItem = NSMenuItem(title: "待确认 / 中断时发系统通知", action: #selector(toggleAttentionNotifications), keyEquivalent: "")
             notifyItem.state = state.save.attentionNotificationsEnabled ? .on : .off
             menu.addItem(notifyItem)
+            let quietItem = NSMenuItem(title: "全屏时保持安静，结束后汇总", action: #selector(toggleQuietInFullScreen), keyEquivalent: "")
+            quietItem.state = state.save.quietInFullScreen ? .on : .off
+            menu.addItem(quietItem)
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 Gemimi", action: #selector(quitAction), keyEquivalent: "q")
             statusItem.menu = menu
@@ -281,6 +296,10 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleAttentionNotifications() {
         state.toggleAttentionNotifications()
+    }
+
+    @objc private func toggleQuietInFullScreen() {
+        state.toggleQuietInFullScreen()
     }
 
     @objc private func toggleClickThrough() {

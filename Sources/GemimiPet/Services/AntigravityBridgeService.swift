@@ -229,6 +229,7 @@ public final class AntigravityBridgeService {
         let sessionID = rootCID
         let eventName = payload.hookEventName ?? ""
         lastHookEventBySession[sessionID] = now
+        state.journal.noteProgress(sessionID: sessionID, at: now)
 
         if isChildConversation {
             if eventName == "Stop" {
@@ -303,6 +304,7 @@ public final class AntigravityBridgeService {
         case "PreInvocation":
             if payload.invocationNum == 0 && !isChildConversation {
                 pendingReviewBySession.removeValue(forKey: sessionID)
+                state.journal.noteUserTurn(sessionID: sessionID)
             }
             let wasIdle = (state.agyActivity == .idle)
             let modeChanged = (detectedMode != nil && detectedMode != priorMode)
@@ -326,6 +328,10 @@ public final class AntigravityBridgeService {
         case "PostToolUse":
             let toolName = payload.toolCall?.name ?? ""
             let rawErr = (payload.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if toolName == "run_command", let command = payload.toolCall?.args?["CommandLine"]?.stringValue {
+                state.journal.noteCommandResult(sessionID: sessionID, command: command, failed: !rawErr.isEmpty)
+            }
 
             if toolName == "ask_question" {
                 // Answered (or dismissed): back to work.
@@ -360,7 +366,7 @@ public final class AntigravityBridgeService {
                 // Peripheral ear-posture cue: instant 3D airplane ears + startled gasp on tool error!
                 state.live2dBridge.flashEarPosture(.airplaneBack, duration: 3.4, flickAfter: true)
                 let wsTag = workspaceName.map { "[\($0)] " } ?? ""
-                state.say("\(wsTag)呜…刚执行的「\(shortTool)」报错啦，留意一下喵！", mood: .cpuOverheat, duration: 4.2)
+                state.announce("\(wsTag)呜…刚执行的「\(shortTool)」报错啦，留意一下喵！", mood: .cpuOverheat, duration: 4.2)
                 brain?.syncAIChoreographyLoop()
                 return
             }
@@ -612,6 +618,12 @@ public final class AntigravityBridgeService {
             }
 
             let wasFocused = (state.focusedSession?.id == sessionID)
+            state.journal.close(
+                sessionID: sessionID,
+                workspace: workspaceName,
+                outcome: isErrorStop ? .failed : (reason == "USER_CANCELED" ? .canceled : .completed),
+                now: now
+            )
             let removed = state.removeAntigravitySession(id: sessionID)
             recentlyStoppedAt[sessionID] = now
             let resolvedWorkspace = workspaceName ?? removed?.workspace
@@ -627,10 +639,10 @@ public final class AntigravityBridgeService {
                 state.live2dBridge.triggerHoloAlertGlitch(duration: 2.4)
                 state.live2dBridge.playSignatureMotion(.holoGlitchStartle)
                 state.live2dBridge.flashEarPosture(.airplaneBack, duration: 3.8, flickAfter: true)
-                state.say("\(tag)Antigravity 遇到异常中断，快去看看吧", mood: .cpuOverheat, duration: 5.2)
+                state.announce("\(tag)Antigravity 遇到异常中断，快去看看吧", mood: .cpuOverheat, duration: 5.2)
             } else if reason == "USER_CANCELED" {
                 if remainingCount == 0 || wasFocused {
-                    state.say("\(tag)收到，已暂停当前任务喵~", mood: .idle, duration: 2.6)
+                    state.announce("\(tag)收到，已暂停当前任务喵~", mood: .idle, duration: 2.6)
                 }
             } else {
                 state.rolloverDailyPulseIfNeeded()
@@ -643,9 +655,9 @@ public final class AntigravityBridgeService {
                 brain?.triggerAntigravityCompletionCelebration(resumeOtherSessions: remainingCount > 0)
                 if remainingCount > 0 {
                     let wsLabel = resolvedWorkspace ?? "另一会话"
-                    state.say("✦ \(wsLabel) 已完工，还有 \(remainingCount) 个会话运行中喵~", mood: .proud, expression: .gentleSmile, duration: 4.0)
+                    state.announce("✦ \(wsLabel) 已完工，还有 \(remainingCount) 个会话运行中喵~", mood: .proud, expression: .gentleSmile, duration: 4.0)
                 } else {
-                    state.say("\(tag)Antigravity 完工啦，快回来看看结果喵~", mood: .proud, expression: .gentleSmile, duration: 5.0)
+                    state.announce("\(tag)Antigravity 完工啦，快回来看看结果喵~", mood: .proud, expression: .gentleSmile, duration: 5.0)
                 }
             }
 
@@ -675,7 +687,7 @@ public final class AntigravityBridgeService {
         )
         state.live2dBridge.flashEarPosture(.listeningForward, duration: 4.5, flickAfter: false)
         let tag = (workspace ?? state.activeSessions[sessionID]?.workspace).map { "[\($0)] " } ?? ""
-        state.say("\(tag)\(bubble)", mood: .happy, expression: .gentleSmile, duration: 4.2)
+        state.announce("\(tag)\(bubble)", mood: .happy, expression: .gentleSmile, duration: 4.2)
         brain?.syncAIChoreographyLoop()
     }
 
@@ -691,24 +703,24 @@ public final class AntigravityBridgeService {
         case .swarm where priorMode != .swarm:
             state.live2dBridge.playSignatureMotion(.swarmFormationCommand)
             state.live2dBridge.flashEarPosture(.listeningForward, duration: 3.8, flickAfter: false)
-            state.say("✦ \(tag)蜂群编队集结完毕，星灵全员协同中喵~", mood: .happy, expression: .gentleSmile, duration: 3.6)
+            state.announce("✦ \(tag)蜂群编队集结完毕，星灵全员协同中喵~", mood: .happy, expression: .gentleSmile, duration: 3.6)
         case .boost where priorMode != .boost:
             state.live2dBridge.playSignatureMotion(.boostOverdriveEngage)
             state.live2dBridge.triggerEarFlutter(.both)
             state.live2dBridge.flashEarPosture(.listeningForward, duration: 3.6, flickAfter: false)
             brain?.emitModeActivationBurst(colorIndexA: 2, colorIndexB: 3)
-            state.say("⚡ \(tag)极速超频模式开启，全速深度运转中喵✦", mood: .happy, expression: .gentleSmile, duration: 3.6)
+            state.announce("⚡ \(tag)极速超频模式开启，全速深度运转中喵✦", mood: .happy, expression: .gentleSmile, duration: 3.6)
         case .plan where priorMode != .plan:
             state.live2dBridge.flashEarPosture(.listeningForward, duration: 3.2, flickAfter: false)
-            state.say("✦ \(tag)星图规划模式展开，仔细推演每一步喵~", mood: .happy, expression: .curiousPonder, duration: 3.2)
+            state.announce("✦ \(tag)星图规划模式展开，仔细推演每一步喵~", mood: .happy, expression: .curiousPonder, duration: 3.2)
         case .goal where priorMode != .goal:
             state.live2dBridge.playSignatureMotion(.backgroundTaskLaunch)
-            state.say("✦ \(tag)长程守望星灯点亮，全程陪跑盯紧喵~", mood: .happy, duration: 3.4)
+            state.announce("✦ \(tag)长程守望星灯点亮，全程陪跑盯紧喵~", mood: .happy, duration: 3.4)
         case .browser where priorMode != .browser:
-            state.say("✦ \(tag)浏览器巡航启动，一起盯紧页面动态喵~", mood: .happy, expression: .curiousFocus, duration: 3.0)
+            state.announce("✦ \(tag)浏览器巡航启动，一起盯紧页面动态喵~", mood: .happy, expression: .curiousFocus, duration: 3.0)
         default:
             if isSessionStart {
-                state.say("\(tag)Antigravity 新会话连上啦，一起开工喵✦", mood: .happy, duration: 3.0)
+                state.announce("\(tag)Antigravity 新会话连上啦，一起开工喵✦", mood: .happy, duration: 3.0)
             }
         }
     }

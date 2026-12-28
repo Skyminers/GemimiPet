@@ -1,4 +1,4 @@
-.PHONY: test app run release release-universal clean
+.PHONY: test app run install release release-universal clean
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 
@@ -10,6 +10,9 @@ app:
 
 run: app
 	open dist/GemimiPet.app
+
+install:
+	VERSION=$(VERSION) ./scripts/install.sh
 
 release:
 	./scripts/release.sh $(VERSION)

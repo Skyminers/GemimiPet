@@ -5,6 +5,31 @@ import simd
 
 /// Textures, pipelines and the offscreen proof renderer used by tests.
 extension Live2DPetMetalView.Coordinator {
+    /// Compiled pipelines and decoded sprites never change after loading, so one copy serves every renderer.
+    private struct SharedResources {
+        let sampler: MTLSamplerState?
+        let tail, part, character: MTLRenderPipelineState?
+        let sprites, earStripped: [SpriteName: MTLTexture]
+        let layers: [Live2DLayerAsset: MTLTexture]
+    }
+    private static var shared: SharedResources?
+
+    func loadSharedResources(device: MTLDevice) {
+        if let shared = Self.shared {
+            samplerState = shared.sampler
+            (tailPipeline, detachedPartPipeline, charPipeline) = (shared.tail, shared.part, shared.character)
+            (textures, earStrippedTextures, layerTextures) = (shared.sprites, shared.earStripped, shared.layers)
+            return
+        }
+        buildPipelines(device: device)
+        loadAllSpriteTextures(device: device)
+        guard isPipelineValid else { return }
+        Self.shared = SharedResources(
+            sampler: samplerState, tail: tailPipeline, part: detachedPartPipeline, character: charPipeline,
+            sprites: textures, earStripped: earStrippedTextures, layers: layerTextures
+        )
+    }
+
     // MARK: - Textures & Pipelines
 
     func loadAllSpriteTextures(device: MTLDevice) {

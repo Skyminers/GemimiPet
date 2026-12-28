@@ -16,6 +16,7 @@ public struct NestDashboardView: View {
     @State private var keystrokePulse: Bool = false
     @State private var pulseCardFrame: CGRect = .zero
     @State private var showSwarmRadar: Bool = false
+    @State private var showTimeline: Bool = false
 
     public static let panelWidth: CGFloat = PanelGrid.panelWidth
     public static let panelHeight: CGFloat = PanelGrid.panelHeight
@@ -37,7 +38,8 @@ public struct NestDashboardView: View {
         fxEngine: SakugaFXEngine? = nil,
         forceShowLaunchAtLoginForPreview: Bool = false,
         disableEntranceAnimationForPreview: Bool = false,
-        initialShowSwarmRadar: Bool = false
+        initialShowSwarmRadar: Bool = false,
+        initialShowTimeline: Bool = false
     ) {
         self.state = state
         self.typingMonitor = typingMonitor
@@ -48,6 +50,7 @@ public struct NestDashboardView: View {
         _fx = StateObject(wrappedValue: fxEngine ?? SakugaFXEngine())
         _appeared = State(initialValue: disableEntranceAnimationForPreview)
         _showSwarmRadar = State(initialValue: initialShowSwarmRadar)
+        _showTimeline = State(initialValue: initialShowTimeline)
     }
 
     public var body: some View {
@@ -68,6 +71,12 @@ public struct NestDashboardView: View {
                     swarmRadarDeck
                         .frame(height: 216)
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                } else if showTimeline {
+                    TodayTimelineView(journal: state.journal, isStatic: disableEntranceAnimationForPreview) {
+                        showTimeline = false
+                    }
+                    .frame(height: 216)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else {
                     VStack(spacing: PanelGrid.sectionGap) {
                         dailyPulseCard
@@ -88,6 +97,7 @@ public struct NestDashboardView: View {
             }
             .padding(PanelGrid.outerPad)
             .animation(.spring(response: 0.28, dampingFraction: 0.82), value: showSwarmRadar)
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: showTimeline)
 
             // Front micro-VFX layer (delicate stardust & pastel glints)
             SakugaFXCanvasView(engine: fx, layer: .front)
@@ -414,12 +424,19 @@ public struct NestDashboardView: View {
                 label: "完工",
                 pop: recentDoneFlash
             )
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(SakugaPalette.textSecondary(for: colorScheme).opacity(0.7))
         }
         .padding(.horizontal, PanelGrid.cardPadH)
         .padding(.vertical, 9)
         .frame(height: 52)
         .background(SakugaCardSurface(cornerRadius: PanelGrid.cardRadius))
         .trackSakugaFrame { pulseCardFrame = $0 }
+        .contentShape(Rectangle())
+        .onTapGesture { showTimeline = true }
+        .help("查看今日时间线")
     }
 
     private func pulseMetric(icon: String, value: Int, label: String, pop: Bool) -> some View {

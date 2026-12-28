@@ -166,6 +166,7 @@ public struct SavePayload: Codable {
     public var clickThroughOpacityPercent: Int = 78
     public var widgetScalePercent: Int = 100
     public var attentionNotificationsEnabled: Bool = true
+    public var quietInFullScreen: Bool = true
 
     public var petNickname: String = "Gemimi"
     public var lastSavedAt: Date = Date()
@@ -175,7 +176,7 @@ public struct SavePayload: Codable {
     enum CodingKeys: String, CodingKey {
         case dailyPulse, totalKeystrokes
         case inputMode, clickThroughLocked, widgetOpacityPercent, clickThroughOpacityPercent, widgetScalePercent
-        case attentionNotificationsEnabled
+        case attentionNotificationsEnabled, quietInFullScreen
         case petNickname, lastSavedAt
     }
 
@@ -216,6 +217,7 @@ public struct SavePayload: Codable {
         self.widgetScalePercent = min(max(decodedScale, 70), 135)
 
         self.attentionNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .attentionNotificationsEnabled) ?? defaults.attentionNotificationsEnabled
+        self.quietInFullScreen = try c.decodeIfPresent(Bool.self, forKey: .quietInFullScreen) ?? defaults.quietInFullScreen
 
         self.petNickname = try c.decodeIfPresent(String.self, forKey: .petNickname) ?? defaults.petNickname
         self.lastSavedAt = try c.decodeIfPresent(Date.self, forKey: .lastSavedAt) ?? defaults.lastSavedAt
@@ -231,6 +233,7 @@ public struct SavePayload: Codable {
         try c.encode(clickThroughOpacityPercent, forKey: .clickThroughOpacityPercent)
         try c.encode(widgetScalePercent, forKey: .widgetScalePercent)
         try c.encode(attentionNotificationsEnabled, forKey: .attentionNotificationsEnabled)
+        try c.encode(quietInFullScreen, forKey: .quietInFullScreen)
         try c.encode(petNickname, forKey: .petNickname)
         try c.encode(lastSavedAt, forKey: .lastSavedAt)
     }
@@ -301,6 +304,15 @@ public final class GameState: ObservableObject {
     public var onInputModeChanged: ((CompanionInputMode) -> Void)?
     public var onActiveWorkspacePathChanged: ((String) -> Void)?
 
+    // MARK: - Activity Journal & Attention
+    public let journal: ActivityJournal
+    /// Shown above her head after the user has been away; owned by `SessionWatch`.
+    @Published public var awayRecap: AwayRecap?
+    /// Sessions that look stuck, with a short reason.
+    @Published public var sessionConcerns: [String: String] = [:]
+    /// Full screen: agent news changes her face but raises no bubble.
+    public var isQuiet = false
+
     // MARK: - Living Drink Prop & Circadian Ambient State
     @Published public var drinkFillLevel: Float = 1.0
     public var idleGapSeconds: Double = 0
@@ -361,6 +373,10 @@ public final class GameState: ObservableObject {
 
     public init(saveFileURL: URL? = GameState.defaultSaveURL(), loadExisting: Bool = true) {
         self.saveFileURL = saveFileURL
+        self.journal = ActivityJournal(
+            fileURL: saveFileURL?.deletingLastPathComponent().appendingPathComponent("activity_log.json"),
+            loadExisting: loadExisting
+        )
         if loadExisting, let url = saveFileURL,
            let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode(SavePayload.self, from: data) {
@@ -542,6 +558,7 @@ public final class GameState: ObservableObject {
             expiresAt: now.addingTimeInterval(max(5, ttl))
         )
         activeSessions[sid] = updatedSnap
+        journal.observe(updatedSnap, now: now)
         resolveFocusAfterUpsert(incoming: updatedSnap, now: now)
         recomputePrimaryAntigravityActivity(now: now)
     }
@@ -785,6 +802,7 @@ public final class GameState: ObservableObject {
         let sid = id.isEmpty ? "default" : id
         let wasMultiOrHadWisps = (activeSessions.count > 1) || spawnedWisps.contains(where: { $0.parentSessionID == sid })
         let removed = activeSessions.removeValue(forKey: sid)
+        journal.close(sessionID: sid, outcome: .ended)
         spawnedWisps.removeAll { $0.parentSessionID == sid || $0.id == "session:\(sid)" }
         if focusedSessionID == sid {
             focusedSessionID = nil
@@ -824,6 +842,9 @@ public final class GameState: ObservableObject {
             var updated = activeSessions.filter { $0.value.expiresAt > now }
             if updated.count != beforeCount {
                 changed = true
+                for id in activeSessions.keys where updated[id] == nil {
+                    journal.close(sessionID: id, outcome: .ended, now: now)
+                }
             }
             for key in Array(updated.keys) {
                 if var snap = updated[key] {
@@ -861,6 +882,7 @@ public final class GameState: ObservableObject {
     }
 
     public func clearAllAntigravitySessions() {
+        journal.closeAll()
         activeSessions.removeAll()
         spawnedWisps.removeAll()
         focusedSessionID = nil
@@ -1106,6 +1128,11 @@ public final class GameState: ObservableObject {
         persistSave()
     }
 
+    public func toggleQuietInFullScreen() {
+        save.quietInFullScreen.toggle()
+        persistSave()
+    }
+
     public var widgetScaleFactor: CGFloat {
         CGFloat(min(max(save.widgetScalePercent, 70), 135)) / 100.0
     }
@@ -1251,6 +1278,16 @@ public final class GameState: ObservableObject {
             if expr != .neutral {
                 live2dBridge.flashExpression(expr, duration: Float(min(duration, 4.2)))
             }
+        }
+    }
+
+    /// `say` for news from the agents: in quiet mode only her face reacts.
+    public func announce(_ text: String, mood: HakimiMood? = nil, expression: FacialExpression? = nil, duration: TimeInterval = 3.5) {
+        let (bubble, expiry) = (speechBubble, speechExpiresAt)
+        say(text, mood: mood, expression: expression, duration: duration)
+        if isQuiet {
+            speechBubble = bubble
+            speechExpiresAt = expiry
         }
     }
 

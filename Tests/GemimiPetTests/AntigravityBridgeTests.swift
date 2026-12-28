@@ -55,7 +55,8 @@ final class AntigravityBridgeTests: XCTestCase {
             try? handle.close()
         }
         bridge.drainPendingEvents()
-        for _ in 0..<18 {
+        // Micro-acts are drawn at random, so keep stepping until one of them strikes a key.
+        for _ in 0..<200 where !state.starlightParticles.contains(where: { $0.colorIndex == 3 }) {
             brain.fireAICadenceStep()
         }
         XCTAssertEqual(state.agyActivity, .editingCode(fileName: "GameState.swift"))
