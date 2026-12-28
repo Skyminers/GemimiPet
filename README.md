@@ -117,7 +117,7 @@ make install
 ```bash
 # 默认构建 Apple Silicon + Intel 双架构通用包（版本号读取 VERSION）
 make release
-# 或指定版本：UNIVERSAL=1 ./scripts/release.sh 1.6.0
+# 或指定版本：UNIVERSAL=1 ./scripts/release.sh 1.6.1
 ```
 
 产出目录 `dist/`：
@@ -125,8 +125,8 @@ make release
 ```text
 dist/
 ├── GemimiPet.app                                 # 双架构通用应用包 (arm64 + x86_64)
-├── GemimiPet-v1.6.0-macOS-universal.dmg          # 拖拽安装镜像
-├── GemimiPet-v1.6.0-macOS-universal.zip          # 归档压缩包
+├── GemimiPet-v1.6.1-macOS-universal.dmg          # 拖拽安装镜像
+├── GemimiPet-v1.6.1-macOS-universal.zip          # 归档压缩包
 └── SHA256SUMS.txt                                # SHA-256 完整性校验清单
 ```
 
@@ -135,7 +135,7 @@ dist/
 ```bash
 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
 NOTARY_PROFILE="your-notarytool-keychain-profile" \
-UNIVERSAL=1 ./scripts/release.sh 1.6.0
+UNIVERSAL=1 ./scripts/release.sh 1.6.1
 ```
 
 ### 让更新保住输入监控授权

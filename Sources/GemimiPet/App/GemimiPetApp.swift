@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 @MainActor
-public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
+public final class GemimiAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var state: GameState!
     private var brain: GardenerBrain!
     private var typingMonitor: GlobalTypingMonitor!
@@ -301,6 +301,15 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        popover.contentSize = NSSize(width: NestDashboardView.panelWidth, height: NestDashboardView.panelHeight)
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+    }
+
+    /// The panel only exists while it is open: a hidden one keeps observing the state and redrawing its text.
+    private func loadPanelIfNeeded() {
+        guard popover.contentViewController == nil else { return }
         let dashboardView = NestDashboardView(
             state: state,
             typingMonitor: typingMonitor,
@@ -313,11 +322,12 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 self?.quitCleanly()
             }
         )
-        let hostingController = NSHostingController(rootView: dashboardView)
-        popover.contentSize = NSSize(width: NestDashboardView.panelWidth, height: NestDashboardView.panelHeight)
-        popover.behavior = .transient
-        popover.animates = true
-        popover.contentViewController = hostingController
+        popover.contentViewController = NSHostingController(rootView: dashboardView)
+    }
+
+    public func popoverDidClose(_ notification: Notification) {
+        guard !popover.isShown else { return }
+        popover.contentViewController = nil
     }
 
     @objc private func handleStatusItemClick(_ sender: AnyObject?) {
@@ -410,6 +420,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openPopoverFromMenuBar() {
         guard let button = statusItem.button else { return }
         NSApp.activate(ignoringOtherApps: true)
+        loadPanelIfNeeded()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -422,6 +433,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         if let contentView = islandController.panel.contentView {
             NSApp.activate(ignoringOtherApps: true)
             let anchorRect = NSRect(x: contentView.bounds.midX - 10, y: contentView.bounds.maxY - 24, width: 20, height: 20)
+            loadPanelIfNeeded()
             popover.show(relativeTo: anchorRect, of: contentView, preferredEdge: .maxY)
             popover.contentViewController?.view.window?.makeKey()
         } else {
