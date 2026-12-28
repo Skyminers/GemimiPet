@@ -4,6 +4,8 @@ public struct NestDashboardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject public var state: GameState
     public let typingMonitor: GlobalTypingMonitor
+    private let updater: AppUpdater?
+    private let onInstallUpdate: () -> Void
     public let onResetPosition: () -> Void
     public let onQuitApp: () -> Void
 
@@ -33,6 +35,8 @@ public struct NestDashboardView: View {
     public init(
         state: GameState,
         typingMonitor: GlobalTypingMonitor,
+        updater: AppUpdater? = nil,
+        onInstallUpdate: @escaping () -> Void = {},
         onResetPosition: @escaping () -> Void,
         onQuitApp: @escaping () -> Void,
         fxEngine: SakugaFXEngine? = nil,
@@ -43,6 +47,8 @@ public struct NestDashboardView: View {
     ) {
         self.state = state
         self.typingMonitor = typingMonitor
+        self.updater = updater
+        self.onInstallUpdate = onInstallUpdate
         self.onResetPosition = onResetPosition
         self.onQuitApp = onQuitApp
         self.forceShowLaunchAtLoginForPreview = forceShowLaunchAtLoginForPreview
@@ -601,6 +607,8 @@ public struct NestDashboardView: View {
                     }
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            } else if let updater {
+                UpdateFooterButton(updater: updater, engine: fx, action: onInstallUpdate)
             }
 
             SakugaActionButton(engine: fx, style: .primary, cornerRadius: PanelGrid.innerRadius, action: onResetPosition) { _ in
@@ -618,6 +626,26 @@ public struct NestDashboardView: View {
         .frame(height: 26)
         .animation(.spring(response: 0.26, dampingFraction: 0.78), value: needsKeyboardAlert)
         .animation(.spring(response: 0.26, dampingFraction: 0.78), value: needsPluginAlert)
+    }
+}
+
+// MARK: - Available Update
+
+private struct UpdateFooterButton: View {
+    @ObservedObject var updater: AppUpdater
+    let engine: SakugaFXEngine
+    let action: () -> Void
+
+    var body: some View {
+        if let title = updater.phase.shortTitle {
+            SakugaActionButton(engine: engine, style: .primary, cornerRadius: 6.5, action: action) { _ in
+                Text(title)
+                    .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+            }
+            .help("更新 Gemimi")
+        }
     }
 }
 

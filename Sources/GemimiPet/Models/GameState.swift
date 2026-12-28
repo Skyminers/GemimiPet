@@ -167,6 +167,11 @@ public struct SavePayload: Codable {
     public var widgetScalePercent: Int = 100
     public var attentionNotificationsEnabled: Bool = true
     public var quietInFullScreen: Bool = true
+    public var automaticUpdateChecks: Bool = true
+    /// Page of the first-launch guide, or nil once it is done.
+    public var onboardingStep: Int? = 0
+    /// Whether the user has been told about the daily version check; false only for saves from before it existed.
+    public var updateCheckDisclosed: Bool = true
 
     public var petNickname: String = "Gemimi"
     public var lastSavedAt: Date = Date()
@@ -177,6 +182,7 @@ public struct SavePayload: Codable {
         case dailyPulse, totalKeystrokes
         case inputMode, clickThroughLocked, widgetOpacityPercent, clickThroughOpacityPercent, widgetScalePercent
         case attentionNotificationsEnabled, quietInFullScreen
+        case automaticUpdateChecks, onboardingStep, updateCheckDisclosed
         case petNickname, lastSavedAt
     }
 
@@ -218,6 +224,10 @@ public struct SavePayload: Codable {
 
         self.attentionNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .attentionNotificationsEnabled) ?? defaults.attentionNotificationsEnabled
         self.quietInFullScreen = try c.decodeIfPresent(Bool.self, forKey: .quietInFullScreen) ?? defaults.quietInFullScreen
+        self.automaticUpdateChecks = try c.decodeIfPresent(Bool.self, forKey: .automaticUpdateChecks) ?? defaults.automaticUpdateChecks
+        // Missing means finished, which also covers everyone who was here before the guide.
+        self.onboardingStep = try c.decodeIfPresent(Int.self, forKey: .onboardingStep)
+        self.updateCheckDisclosed = try c.decodeIfPresent(Bool.self, forKey: .updateCheckDisclosed) ?? false
 
         self.petNickname = try c.decodeIfPresent(String.self, forKey: .petNickname) ?? defaults.petNickname
         self.lastSavedAt = try c.decodeIfPresent(Date.self, forKey: .lastSavedAt) ?? defaults.lastSavedAt
@@ -234,6 +244,9 @@ public struct SavePayload: Codable {
         try c.encode(widgetScalePercent, forKey: .widgetScalePercent)
         try c.encode(attentionNotificationsEnabled, forKey: .attentionNotificationsEnabled)
         try c.encode(quietInFullScreen, forKey: .quietInFullScreen)
+        try c.encode(automaticUpdateChecks, forKey: .automaticUpdateChecks)
+        try c.encodeIfPresent(onboardingStep, forKey: .onboardingStep)
+        try c.encode(updateCheckDisclosed, forKey: .updateCheckDisclosed)
         try c.encode(petNickname, forKey: .petNickname)
         try c.encode(lastSavedAt, forKey: .lastSavedAt)
     }
@@ -1130,6 +1143,16 @@ public final class GameState: ObservableObject {
 
     public func toggleQuietInFullScreen() {
         save.quietInFullScreen.toggle()
+        persistSave()
+    }
+
+    public func toggleAutomaticUpdateChecks() {
+        save.automaticUpdateChecks.toggle()
+        persistSave()
+    }
+
+    public func setOnboardingStep(_ step: Int?) {
+        save.onboardingStep = step
         persistSave()
     }
 

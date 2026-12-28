@@ -12,6 +12,8 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
     private var islandController: DesktopIslandController!
     private var attentionNotifier: AttentionNotifier!
     private var sessionWatch: SessionWatch!
+    private let updater = AppUpdater()
+    private let onboarding = OnboardingWindowController()
 
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
@@ -76,7 +78,7 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
                 self.sessionWatch.stop()
             }
             if mode.allowsUserKeyboard {
-                self.typingMonitor.start()
+                self.startKeyboardIfReady()
             } else {
                 self.typingMonitor.stop()
             }
@@ -100,17 +102,142 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         gardenerBrain.start()
         grooveDetector.start()
         if gameState.save.inputMode.allowsUserKeyboard {
-            keyMonitor.start()
+            startKeyboardIfReady()
         }
         if gameState.save.inputMode.allowsAntigravity {
             bridgeService.start()
             watch.start()
         }
 
-        gameState.say("我在桌角乖乖陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
+        startUpdater()
+        greet()
+    }
+
+    // MARK: - Guide & Greeting
+
+    /// Listening triggers the system's permission dialog, so on a first launch the guide explains it before that happens.
+    private func startKeyboardIfReady() {
+        if state.save.onboardingStep == OnboardingView.Step.mode.rawValue, !CGPreflightListenEventAccess() { return }
+        typingMonitor.start()
+    }
+
+    private func greet() {
+        let updatedFrom = AppUpdater.takeUpdatedFrom()
+        if state.save.onboardingStep != nil {
+            showOnboarding()
+        } else if let updatedFrom, updatedFrom != updater.currentVersion {
+            state.say("更新到 \(updater.currentVersion) 啦喵✦", mood: .happy, duration: 5.0)
+            Task { [weak self] in
+                // The listener needs a moment to report whether the permission survived.
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, self.state.save.inputMode.allowsUserKeyboard, !self.state.hasInputPermission else { return }
+                self.showOnboarding(permissionOnly: true)
+            }
+        } else if !state.save.updateCheckDisclosed {
+            state.say("以后我每天会去 GitHub 看一眼有没有新版本，不想要可以在菜单栏 ✦ 右键关掉喵", mood: .happy, duration: 10.0)
+        } else {
+            state.say("我在桌角乖乖陪你敲代码、守望 Antigravity 进度喵✦", mood: .happy, duration: 4.0)
+        }
+        state.save.updateCheckDisclosed = true
+        state.persistSave()
+    }
+
+    private func showOnboarding(permissionOnly: Bool = false) {
+        let actions = OnboardingView.Actions(
+            requestKeyboard: { [weak self] in
+                self?.typingMonitor.start()
+                self?.typingMonitor.requestSystemPermissionPrompt()
+                self?.typingMonitor.openSystemInputMonitoringSettings()
+            },
+            relaunch: { [weak self] in self?.typingMonitor.relaunchSelf() },
+            isPluginReady: { AntigravityBridgeService.isGlobalPluginInstalled() },
+            installPlugin: { AntigravityBridgeService.installOrUpdateGlobalPlugin() }
+        )
+        onboarding.show(state: state, permissionOnly: permissionOnly, actions: actions) { [weak self] in
+            guard let self, !permissionOnly else { return }
+            self.state.setOnboardingStep(nil)
+            let mode = self.state.save.inputMode
+            if mode.allowsUserKeyboard, CGPreflightListenEventAccess() { self.typingMonitor.start() }
+            if mode.allowsAntigravity, self.state.save.attentionNotificationsEnabled { self.attentionNotifier.requestPermission() }
+            self.state.say("以后请多关照喵✦", mood: .happy, duration: 4.0)
+        }
+    }
+
+    @objc private func replayOnboarding() {
+        state.setOnboardingStep(0)
+        showOnboarding()
+    }
+
+    // MARK: - Updates
+
+    private func startUpdater() {
+        updater.isAutomaticCheckAllowed = { [weak self] in
+            guard let save = self?.state.save else { return false }
+            return save.automaticUpdateChecks && save.onboardingStep == nil
+        }
+        updater.onNewVersion = { [weak self] release in
+            guard let self, !self.state.isQuiet else { return false }
+            self.state.say("Gemimi \(release.version) 发布啦，点控制面板里的「更新」就能换上喵✦", mood: .happy, duration: 8.0)
+            return true
+        }
+        updater.onReadyToRelaunch = { [weak self] in self?.quitCleanly() }
+        updater.start()
+    }
+
+    @objc private func checkForUpdates() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                if try await self.updater.check() != nil {
+                    self.offerUpdate()
+                } else if self.updater.phase == .idle {
+                    self.state.say("已经是最新版 \(self.updater.currentVersion) 啦喵", mood: .happy, duration: 4.0)
+                }
+            } catch {
+                self.state.say("没能连上 GitHub，稍后再试试喵", duration: 4.0)
+            }
+        }
+    }
+
+    private func offerUpdate() {
+        guard case let .available(release) = updater.phase else { return }
+        popover.performClose(nil)
+        let size = ByteCountFormatter.string(fromByteCount: Int64(release.byteCount), countStyle: .file)
+        let alert = NSAlert()
+        alert.messageText = "更新到 Gemimi \(release.version)？"
+        alert.informativeText = "当前版本 \(updater.currentVersion)，下载 \(size)。装好后会自动重启，设置和今日记录都会保留。"
+        alert.addButton(withTitle: "更新并重启")
+        alert.addButton(withTitle: "以后再说")
+        alert.addButton(withTitle: "查看更新内容")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            Task { [weak self] in
+                do { try await self?.updater.install() } catch { self?.reportUpdateFailure(error, page: release.pageURL) }
+            }
+        case .alertThirdButtonReturn:
+            NSWorkspace.shared.open(release.pageURL)
+        default:
+            break
+        }
+    }
+
+    private func reportUpdateFailure(_ error: Error, page: URL) {
+        let alert = NSAlert()
+        alert.messageText = "更新没有完成"
+        alert.informativeText = "\((error as? UpdateError)?.message ?? error.localizedDescription)。当前版本没有改动。"
+        alert.addButton(withTitle: "手动下载")
+        alert.addButton(withTitle: "关闭")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(page) }
+    }
+
+    @objc private func toggleAutomaticUpdateChecks() {
+        state.toggleAutomaticUpdateChecks()
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        updater.stop()
         mediaGrooveDetector?.stop()
         agyBridge?.stop()
         sessionWatch?.stop()
@@ -177,6 +304,8 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
         let dashboardView = NestDashboardView(
             state: state,
             typingMonitor: typingMonitor,
+            updater: updater,
+            onInstallUpdate: { [weak self] in self?.offerUpdate() },
             onResetPosition: { [weak self] in
                 self?.islandController.resetPositionToCorner()
             },
@@ -257,6 +386,12 @@ public final class GemimiAppDelegate: NSObject, NSApplicationDelegate {
             let quietItem = NSMenuItem(title: "全屏时保持安静，结束后汇总", action: #selector(toggleQuietInFullScreen), keyEquivalent: "")
             quietItem.state = state.save.quietInFullScreen ? .on : .off
             menu.addItem(quietItem)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: updater.phase.shortTitle ?? "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+            let autoUpdateItem = NSMenuItem(title: "自动检查更新", action: #selector(toggleAutomaticUpdateChecks), keyEquivalent: "")
+            autoUpdateItem.state = state.save.automaticUpdateChecks ? .on : .off
+            menu.addItem(autoUpdateItem)
+            menu.addItem(withTitle: "重新查看引导", action: #selector(replayOnboarding), keyEquivalent: "")
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 Gemimi", action: #selector(quitAction), keyEquivalent: "q")
             statusItem.menu = menu

@@ -12,7 +12,7 @@ public enum AttentionEvent: Equatable {
 }
 
 /// Posts a macOS notification when a session needs the user; clicking it brings Antigravity to the front.
-/// Permission is requested on the first event that needs it, never at launch.
+/// Permission is requested at the end of the first-launch guide, or else on the first event that needs it.
 @MainActor
 public final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let state: GameState
@@ -62,6 +62,12 @@ public final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate
             guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
             try? await center.add(request)
         }
+    }
+
+    /// Asks up front during the first-launch guide, while the user is looking.
+    public func requestPermission() {
+        guard let center else { return }
+        Task { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
     }
 
     public func clear(sessionID: String) {

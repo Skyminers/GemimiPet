@@ -45,7 +45,7 @@
 - **极简原生控制与低能耗桌面体验**
   - **极简 `Gemimi` 控制面板**：原生适配浅色/深色毛玻璃，轻量呈现今日敲击与 AI 完工计数，支持 **70%–135% 无级缩放**、常规/穿透双透明度独立调节、原生开机自启与多显示器防丢归位。
   - **无焦点悬浮与温柔穿透**：采用 `NSPanel`（`.nonactivatingPanel`），点击互动绝不抢夺编辑器焦点；支持分部位触觉交互（摸头顶 / 挠下巴 / 戳脸颊 / 碰尾尖）、拖入日志/JSON/文件净化投喂、穿透模式下**按住 `Option (⌥)` 临时互动**（穿透状态下频繁点摸时概率轻声提醒）。
-  - **低能耗 & 100% 离线零网络**：ProMotion 60/120fps 智能帧率调度，稳态空载 CPU 极低；纯本地运行零网络请求，按键监听模块（[`GlobalTypingMonitor.swift`](Sources/GemimiPet/Services/GlobalTypingMonitor.swift)）绝不记录、存储或上传任何按键内容。时间线只在本机保存最近 48 小时的工作区名称、会话编号、起止时间与结果，不保存你的提问内容。
+  - **低能耗 & 本地优先**：ProMotion 60/120fps 智能帧率调度，稳态空载 CPU 极低；唯一的网络请求是每天向 GitHub 查询一次最新版本号（不附带使用数据，可在菜单栏右键关闭），只有你确认更新后才会下载；按键监听模块（[`GlobalTypingMonitor.swift`](Sources/GemimiPet/Services/GlobalTypingMonitor.swift)）绝不记录、存储或上传任何按键内容。时间线只在本机保存最近 48 小时的工作区名称、会话编号、起止时间与结果，不保存你的提问内容。
 
 ---
 
@@ -63,8 +63,14 @@
 
 ### 2. 开启键盘感应 & Antigravity 自动接入
 
+首次启动会有一个三步引导，带你选择模式、开启键盘感应并确认提醒设置，之后可在菜单栏 `✦` 右键「重新查看引导」。也可以手动完成：
+
 1. **Antigravity 自动接入**：启动一次 **GemimiPet.app** 即可自动部署全局插件至 `~/.gemini/config/plugins/gemimi-pet`，无需重启 Antigravity。
 2. **开启键盘感应**：点击 Gemimi 下方的 **「开启键盘感应」** 胶囊，在 **系统设置 → 隐私与安全性 → 输入监控** 中打开 **Gemimi** 开关，随后点击重启图标生效。
+
+### 3. 更新
+
+从 v1.6.0 起，发现新版本时 Gemimi 会提醒你，点控制面板里的「更新」即可下载、校验、替换并重启；也可以在菜单栏 `✦` 右键「检查更新…」。如果更新后键盘感应失效，会自动打开重新授权的引导。更早的版本需要手动下载一次。
 
 ---
 
@@ -132,6 +138,16 @@ NOTARY_PROFILE="your-notarytool-keychain-profile" \
 UNIVERSAL=1 ./scripts/release.sh 1.6.0
 ```
 
+### 让更新保住输入监控授权
+
+macOS 按签名识别应用。未配置证书时发行包使用临时签名，用户每次更新后都要重新授权。生成一张固定的自签名证书并配置到仓库 Secrets 后，之后的版本会使用同一身份：
+
+```bash
+./scripts/make_signing_cert.sh ~/gemimi-signing   # 只需执行一次，文件请妥善备份，不要提交到仓库
+```
+
+按脚本提示添加 `SIGNING_P12_BASE64` 与 `SIGNING_P12_PASSWORD` 两个 Secret 即可。这不等于公证，首次打开时的系统提示仍然存在。
+
 ### GitHub Actions 自动化 CI & 发版
 
 [`.github/workflows/ci-and-release.yml`](.github/workflows/ci-and-release.yml) 在 `macos-15` 环境自动执行：
@@ -154,14 +170,15 @@ UNIVERSAL=1 ./scripts/release.sh 1.6.0
 ├── scripts/
 │   ├── generate_icon.swift       # 生成全尺寸 macOS AppIcon.icns
 │   ├── bundle_app.sh             # 编译、打包与签名 GemimiPet.app
+│   ├── make_signing_cert.sh      # 生成发行包使用的固定自签名证书
 │   └── release.sh                # 测试 + DMG/ZIP 打包 + SHA256 流水线
 ├── integrations/antigravity/     # Antigravity 生命周期联动全局插件 (gemimi-pet)
 ├── Sources/GemimiPet/
 │   ├── App/                      # 生命周期、菜单栏控制、透明悬浮窗与穿透提醒
 │   ├── Models/                   # 伴侣偏好、自然日计数与多会话状态快照
 │   ├── Resources/                # 分层角色差分、3D 独立猫耳与骨骼猫尾纹理
-│   ├── Services/                 # 按键监听、Antigravity 管道、会话看护与活动日志
-│   └── Views/                    # 三通道 Metal 类 Live2D 渲染器与极简 Gemimi 控制面板
+│   ├── Services/                 # 按键监听、Antigravity 管道、会话看护、活动日志与应用更新
+│   └── Views/                    # 三通道 Metal 类 Live2D 渲染器、极简 Gemimi 控制面板与首次引导
 └── Tests/GemimiPetTests/         # 键区映射、多会话守望、穿透交互、UI 与 Metal 单元测试
 ```
 
